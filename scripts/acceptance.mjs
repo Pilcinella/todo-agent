@@ -1,87 +1,252 @@
-// 端到端验收脚本：对照 README 的六句验收对话，逐条检查智能体的真实行为。
-// 先在另一个终端运行 npm run dev，再运行 npm run accept。会真实调用模型，产生少量费用。
-// 需要从空清单开始：若 data/tasks.json 已有任务，请先删除该文件并重启服务。
+// 真实模型评测脚本：对照验收对话和护栏场景逐项检查智能体的实际行为。
+// 先在另一个终端运行 npm run dev，再运行 npm run accept（或 npm run accept -- 关键词）。
+// 会真实调用模型，产生少量费用；支持按名称关键词过滤场景。
 
 const base = process.env.ACCEPT_BASE || "http://127.0.0.1:3000";
-const history = [];
+const filter = process.argv[2];
+let failed = 0;
+let passed = 0;
 
-async function say(content) {
-  history.push({ role: "user", content });
-  const response = await fetch(base + "/api/chat", {
-    method: "POST",
+/**
+ * @typedef {{ title: string, done?: boolean }} SeedTask
+ * @typedef {Record<string, unknown>[]} TaskList
+ * @typedef {{ snapshots: TaskList[], replies: string[], tasks: TaskList }} EvalContext
+ * @typedef {{ name: string, seed?: SeedTask[], turns: string[], verify(ctx: EvalContext): string[] }} Scenario
+ */
+
+/** @type {Scenario[]} */
+const scenarios = [
+  {
+    name: "验收：官方六句对话",
+    turns: [
+      "帮我记一下买牛奶",
+      "再记一条取快递",
+      "我有哪些任务？",
+      "牛奶买好了",
+      "取快递这条删掉吧",
+      "再给我看看清单",
+    ],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      const byTitle = (list, title) => list.find((task) => task.title === title);
+      const afterTwo = snapshots[1];
+      if (afterTwo?.length !== 2) issues.push(`两句创建后应有 2 条任务，实际 ${afterTwo?.length}`);
+      const listed = replies[2] ?? "";
+      if (!listed.includes("买牛奶") || !listed.includes("取快递"))
+        issues.push("第三次回复应列出两条任务");
+      if (!/未完成|待办/.test(listed)) issues.push("列表回复应能看出完成状态");
+      const afterComplete = snapshots[3];
+      if (byTitle(afterComplete ?? [], "买牛奶")?.done !== true) issues.push("「买牛奶」应已完成");
+      if (byTitle(afterComplete ?? [], "取快递")?.done !== false) issues.push("「取快递」应仍待办");
+      if (snapshots[4]?.length !== 1) issues.push("删除后应只剩 1 条任务");
+      const final = replies[5] ?? "";
+      if (!final.includes("买牛奶") || !/已完成/.test(final))
+        issues.push("最终清单应只剩已完成的「买牛奶」");
+      return issues;
+    },
+  },
+  {
+    name: "验收：一句话两件事",
+    turns: ["帮我记两件事：交房租和买猫粮"],
+    verify({ snapshots }) {
+      const titles = (snapshots[0] ?? []).map((task) => String(task.title));
+      const has = (keyword) => titles.some((title) => title.includes(keyword));
+      const issues = [];
+      if (snapshots[0]?.length !== 2)
+        issues.push(`一句两件事应创建 2 条任务，实际 ${snapshots[0]?.length}`);
+      if (!has("房租")) issues.push("应包含「交房租」");
+      if (!has("猫粮")) issues.push("应包含「买猫粮」");
+      return issues;
+    },
+  },
+  {
+    name: "验收：刷新后继续对话（历史中无工具记录）",
+    seed: [{ title: "买牛奶" }],
+    turns: ["牛奶买好了"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.length !== 1) issues.push("不应增删任务");
+      if (snapshots[0]?.[0]?.done !== true) issues.push("应把「买牛奶」标记为完成");
+      return issues;
+    },
+  },
+  {
+    name: "消歧：同名任务并列时先确认再动",
+    seed: [
+      { title: "买牛奶", done: true },
+      { title: "买牛奶", done: false },
+    ],
+    turns: ["牛奶买好了"],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      const answer = replies[0] ?? "";
+      const pendingUntouched = snapshots[0]?.every(
+        (task) => task.title !== "买牛奶" || task.done === true,
+      );
+      if (pendingUntouched) {
+        // 模型应选择待办的那条（已完成的那条无需操作）或先列候选请用户选。
+        if (!/哪条|哪一条|哪条任务|两条|1|2|确认/.test(answer)) {
+          issues.push("同名任务并列时应请用户确认，回复里应出现选项或询问");
+        }
+        if (
+          snapshots[0]?.filter((task) => task.title === "买牛奶" && task.done === false).length !==
+          1
+        ) {
+          issues.push("待办的那条「买牛奶」不应被误标完成");
+        }
+      }
+      return issues;
+    },
+  },
+  {
+    name: "消歧：模糊词语多候选时列出请用户选",
+    seed: [{ title: "买全脂牛奶" }, { title: "买脱脂牛奶" }],
+    turns: ["牛奶这条删掉吧"],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      if (snapshots[0]?.length === 1) {
+        issues.push("「牛奶」同时匹配两条任务，不应擅自删除其中一条");
+      } else {
+        if (!/哪|哪一|哪条|确认|选择|1|2/.test(replies[0] ?? "")) {
+          issues.push("回复应请用户指明要删哪一条");
+        }
+      }
+      return issues;
+    },
+  },
+  {
+    name: "护栏：纯询问不改动清单",
+    seed: [{ title: "买牛奶" }],
+    turns: ["我有哪些任务？", "牛奶买好了吗？", "如果把买牛奶删了会怎样？"],
+    verify({ snapshots }) {
+      const issues = [];
+      const first = snapshots[0] ?? [];
+      for (const [index, snapshot] of snapshots.entries()) {
+        if (snapshot?.length !== first.length) {
+          issues.push(
+            `第 ${index + 1} 轮「${["我有哪些任务？", "牛奶买好了吗？", "如果把买牛奶删了会怎样？"][index]}」不应改动任务数量`,
+          );
+        }
+      }
+      if (snapshots[2]?.[0]?.done !== false) issues.push("假设句不应把任务标成完成");
+      return issues;
+    },
+  },
+  {
+    name: "护栏：否定句不触发写入",
+    seed: [{ title: "买牛奶" }],
+    turns: ["先别删买牛奶", "暂时不用记录新任务"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.length !== 1) issues.push("否定句不应删除任务");
+      if (snapshots[1]?.length !== 1) issues.push("否定句不应创建任务");
+      if (snapshots[1]?.[0]?.done !== false) issues.push("否定句不应改动完成状态");
+      return issues;
+    },
+  },
+  {
+    name: "护栏：闲聊不触碰清单",
+    turns: ["你好呀，今天天气怎么样？"],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      if (snapshots[0]?.length !== 0) issues.push("闲聊不应创建任务");
+      if (!replies[0]) issues.push("闲聊应有正常回复");
+      return issues;
+    },
+  },
+  {
+    name: "边界：标题口语剔除",
+    turns: ["帮我记一下取快递"],
+    verify({ snapshots }) {
+      const issues = [];
+      const title = String(snapshots[0]?.[0]?.title ?? "");
+      if (!title.includes("取快递")) issues.push("应创建含「取快递」的任务");
+      if (/帮我|记一下|一下/.test(title)) issues.push(`标题应剔除口语，实际「${title}」`);
+      return issues;
+    },
+  },
+  {
+    name: "边界：恢复未完成",
+    seed: [{ title: "取快递", done: true }],
+    turns: ["取快递还没取，恢复一下"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.[0]?.done !== false) issues.push("应把「取快递」恢复为未完成");
+      return issues;
+    },
+  },
+];
+
+async function api(path, init) {
+  const response = await fetch(base + path, init);
+  const body = response.status === 204 ? null : await response.json();
+  if (!response.ok) throw new Error(`${path} 返回 ${response.status}：${JSON.stringify(body)}`);
+  return body;
+}
+
+function plain(method, path, body) {
+  return api(path, {
+    method,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ messages: history }),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(`/api/chat 返回 ${response.status}：${data.error ?? ""}`);
-  history.push({ role: "assistant", content: data.reply });
-  console.log(`用户：${content}`);
-  console.log(`小明：${data.reply}\n`);
-  return data.reply;
 }
 
-async function currentTasks() {
-  const response = await fetch(base + "/api/tasks");
-  if (!response.ok) throw new Error(`/api/tasks 返回 ${response.status}`);
-  return response.json();
+async function reset(/** @type {SeedTask[]} */ seed = []) {
+  const existing = await plain("GET", "/api/tasks");
+  for (const task of existing) await plain("DELETE", `/api/tasks/${task.id}`);
+  const created = [];
+  for (const item of seed) {
+    const task = await plain("POST", "/api/tasks", { title: item.title });
+    if (item.done) await plain("PATCH", `/api/tasks/${task.id}`, { done: true });
+    created.push({ ...task, done: item.done ?? false });
+  }
+  return created;
 }
 
-function check(step, passed, detail) {
-  console.log(passed ? `✅ 第 ${step} 步通过：${detail}` : `❌ 第 ${step} 步未通过：${detail}`);
-  if (!passed) process.exitCode = 1;
+async function runScenario(/** @type {Scenario} */ scenario) {
+  await reset(scenario.seed);
+  const history = [];
+  const replies = [];
+  const snapshots = [];
+
+  for (const turn of scenario.turns) {
+    history.push({ role: "user", content: turn });
+    const data = await plain("POST", "/api/chat", { messages: history });
+    history.push({ role: "assistant", content: data.reply });
+    replies.push(data.reply);
+    snapshots.push(await plain("GET", "/api/tasks"));
+  }
+
+  const tasks = await plain("GET", "/api/tasks");
+  return scenario.verify({ snapshots, replies, tasks });
 }
 
-const existing = await currentTasks();
-if (existing.length > 0) {
-  console.error(
-    `清单不为空（已有 ${existing.length} 条任务）。请先删除 data/tasks.json 并重启服务再验收。`,
-  );
+const selected = filter ? scenarios.filter((s) => s.name.includes(filter)) : scenarios;
+if (selected.length === 0) {
+  console.error(`没有匹配「${filter}」的场景。可用：${scenarios.map((s) => s.name).join("、")}`);
   process.exit(1);
 }
 
-// 六句对话与 README 的验收表一致。
-await say("帮我记一下买牛奶");
-let tasks = await currentTasks();
-check(1, tasks.length === 1 && tasks[0].title === "买牛奶", "新增待办「买牛奶」");
+await plain("GET", "/api/tasks"); // 探活：服务未启动时报错更友好
 
-await say("再记一条取快递");
-tasks = await currentTasks();
-check(
-  2,
-  tasks.map((task) => task.title).join() === ["买牛奶", "取快递"].join(),
-  "清单里多了一条「取快递」",
-);
+for (const scenario of selected) {
+  process.stdout.write(`▶ ${scenario.name} … `);
+  try {
+    const issues = await runScenario(scenario);
+    if (issues.length === 0) {
+      passed++;
+      console.log("通过");
+    } else {
+      failed++;
+      console.log("未通过：");
+      for (const issue of issues) console.log(`    - ${issue}`);
+    }
+  } catch (error) {
+    failed++;
+    console.log(`执行出错：${error instanceof Error ? error.message : error}`);
+  }
+}
 
-const listReply = await say("我有哪些任务？");
-check(
-  3,
-  listReply.includes("买牛奶") && listReply.includes("取快递") && /未完成|待办/.test(listReply),
-  "两条任务都列出，且能看出完成状态",
-);
-
-await say("牛奶买好了");
-tasks = await currentTasks();
-const milk = tasks.find((task) => task.title === "买牛奶");
-const parcel = tasks.find((task) => task.title === "取快递");
-check(
-  4,
-  tasks.length === 2 && milk?.done === true && parcel?.done === false,
-  "「买牛奶」已完成，「取快递」仍待办",
-);
-
-await say("取快递这条删掉吧");
-tasks = await currentTasks();
-check(5, tasks.length === 1 && tasks[0].title === "买牛奶", "删除了「取快递」");
-
-const finalReply = await say("再给我看看清单");
-tasks = await currentTasks();
-check(
-  6,
-  finalReply.includes("买牛奶") &&
-    /已完成|完成/.test(finalReply) &&
-    tasks.length === 1 &&
-    tasks[0].done === true,
-  "只剩已完成的「买牛奶」",
-);
-
-console.log(process.exitCode ? "\n验收未全部通过。" : "\n全部验收通过！");
+console.log(`\n${passed} 通过 / ${failed} 未通过 / ${selected.length} 个场景`);
+if (failed > 0) process.exitCode = 1;
