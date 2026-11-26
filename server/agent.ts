@@ -110,11 +110,17 @@ export function createAgent({
   let client: OpenAI | undefined = injected;
 
   return async function reply(messages: ChatMessage[]): Promise<string> {
+    // 记录本轮已落盘的写操作：模型中途失败或输出被截断时如实报告，
+    // 不然用户以为失败而重发，会造成重复创建之类的副作用。
+    const receipts: string[] = [];
     try {
       const openai = (client ??= getModelClient());
-      return await converse(openai, messages);
+      return await converse(openai, messages, receipts);
     } catch (error) {
       console.error("智能体调用失败：", error);
+      if (receipts.length > 0) {
+        return `${committed(receipts)}\n后面的回复没能生成，刚才的操作都已经保存，还需要继续吗？`;
+      }
       if (error instanceof Error && error.message.includes("DEEPSEEK_API_KEY")) {
         return "我还没接入模型：请在项目根目录的 .env 里填写 DEEPSEEK_API_KEY，然后重启服务。";
       }
@@ -122,7 +128,11 @@ export function createAgent({
     }
   };
 
-  async function converse(openai: OpenAI, history: ChatMessage[]): Promise<string> {
+  async function converse(
+    openai: OpenAI,
+    history: ChatMessage[],
+    receipts: string[],
+  ): Promise<string> {
     const conversation: ChatCompletionMessageParam[] = [
       { role: "system", content: systemPrompt() },
       ...history
@@ -136,8 +146,16 @@ export function createAgent({
         messages: conversation,
         tools,
       });
-      const message = completion.choices[0]?.message;
+      const choice = completion.choices[0];
+      const message = choice?.message;
       const toolCalls = message?.tool_calls ?? [];
+      // 输出被截断时内容不可信：已保存的写操作如实报告，避免用户重发造成重复。
+      if (choice?.finish_reason === "length") {
+        if (receipts.length > 0) {
+          return `${committed(receipts)}\n不过回复的后半段被模型输出上限截断了，刚才的操作都已保存。`;
+        }
+        return "这条回复达到了模型的输出上限，请把要求拆小一点再试。";
+      }
       if (!message || toolCalls.length === 0) {
         return message?.content?.trim() || "（这条消息我没有想好怎么回，请换个说法再试一次。）";
       }
@@ -153,14 +171,16 @@ export function createAgent({
         conversation.push({
           role: "tool",
           tool_call_id: call.id,
-          content: JSON.stringify(execute(name, rawArgs, snapshot)),
+          content: JSON.stringify(execute(name, rawArgs, snapshot, receipts)),
         });
       }
     }
-    return "这轮要处理的操作有点多，我先停下来了。可以把刚才的话拆成几句，一句一句来。";
+    return receipts.length > 0
+      ? `${committed(receipts)}\n这轮剩下的操作我先停下来了，需要继续的话请再说一声。`
+      : "这轮要处理的操作有点多，我先停下来了。可以把刚才的话拆成几句，一句一句来。";
   }
 
-  function execute(name: string, rawArgs: string, snapshot: StoredTask[]) {
+  function execute(name: string, rawArgs: string, snapshot: StoredTask[], receipts: string[]) {
     let args: unknown;
     try {
       args = JSON.parse(rawArgs || "{}");
@@ -177,6 +197,7 @@ export function createAgent({
         if (!parsed.success) return invalidArgs(parsed.error);
         const created = tasks.create(parsed.data.title);
         const list = tasks.list();
+        receipts.push(`已记下「${created.title}」`);
         return { created: describe(list, created), tasks: numbered(list) };
       }
 
@@ -189,6 +210,7 @@ export function createAgent({
         const updated = tasks.update(target.id, changes);
         if (!updated) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
         const list = tasks.list();
+        receipts.push(receiptForUpdate(target.title, changes, updated.title));
         return { updated: describe(list, updated), tasks: numbered(list) };
       }
 
@@ -198,6 +220,7 @@ export function createAgent({
         const target = snapshot[parsed.data.number - 1];
         if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
         if (!tasks.remove(target.id)) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
+        receipts.push(`已删除「${target.title}」`);
         return {
           deleted: { number: parsed.data.number, title: target.title },
           tasks: numbered(tasks.list()),
@@ -273,4 +296,19 @@ function invalidArgs(error: z.ZodError) {
     .map((issue) => `${issue.path.join(".") || "参数"}：${issue.message}`)
     .join("；");
   return { error: `参数无效（${detail}）。请按错误提示修正参数后重新调用这个工具。` };
+}
+
+function committed(receipts: string[]) {
+  return `以下操作已经保存到你的清单：\n${receipts.map((item) => `• ${item}`).join("\n")}`;
+}
+
+function receiptForUpdate(
+  oldTitle: string,
+  changes: { title?: string; done?: boolean },
+  newTitle: string,
+) {
+  const parts: string[] = [];
+  if (changes.done !== undefined) parts.push(changes.done ? "标记为已完成" : "恢复为未完成");
+  if (changes.title !== undefined) parts.push(`改名为「${newTitle}」`);
+  return `已将「${oldTitle}」${parts.join("，")}`;
 }

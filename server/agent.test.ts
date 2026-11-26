@@ -21,6 +21,7 @@ interface ScriptedToolCall {
 interface ScriptedReply {
   content?: string;
   toolCalls?: ScriptedToolCall[];
+  finishReason?: string;
 }
 
 /** 按脚本逐次返回固定回复的假客户端，同时记录每次请求，便于断言。 */
@@ -37,6 +38,7 @@ function createScriptedClient(script: ScriptedReply[]) {
           return {
             choices: [
               {
+                finish_reason: reply.finishReason ?? (reply.toolCalls ? "tool_calls" : "stop"),
                 message: {
                   content: reply.content ?? null,
                   tool_calls: reply.toolCalls?.map((call) => ({
@@ -208,6 +210,87 @@ test("模型请求异常时返回兜底话术", async (t) => {
     { role: "user", content: "你好" },
   ]);
   assert.match(answer, /稍后再试/);
+});
+
+test("写入成功后模型中途断连时，如实报告已保存的操作", async (t) => {
+  const tasks = await createStore(t);
+  let step = 0;
+  const failingMidTurn = {
+    chat: {
+      completions: {
+        async create() {
+          if (step++ === 0) {
+            return {
+              choices: [
+                {
+                  finish_reason: "tool_calls",
+                  message: {
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: "call-1",
+                        type: "function",
+                        function: {
+                          name: "create_task",
+                          arguments: JSON.stringify({ title: "买牛奶" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            };
+          }
+          throw new Error("模拟第二轮断连");
+        },
+      },
+    },
+  };
+  const answer = await createAgent({ tasks, client: failingMidTurn as unknown as OpenAI, now })([
+    { role: "user", content: "记一下买牛奶" },
+  ]);
+  assert.match(answer, /已记下「买牛奶」/);
+  assert.match(answer, /已经保存/);
+  assert.deepEqual(
+    tasks.list().map((task) => task.title),
+    ["买牛奶"],
+  );
+});
+
+test("模型输出被截断时仍报告已保存的操作", async (t) => {
+  const tasks = await createStore(t, ["取快递"]);
+  const { client } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, done: true } }] },
+    { content: "已完", finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "取快递办完了" },
+  ]);
+  assert.match(answer, /已将「取快递」标记为已完成/);
+  assert.match(answer, /截断/);
+  assert.equal(tasks.list()[0]?.done, true);
+});
+
+test("无写入时输出被截断则提示拆小重试", async (t) => {
+  const tasks = await createStore(t);
+  const { client } = createScriptedClient([{ content: "很长", finishReason: "length" }]);
+  const answer = await createAgent({ tasks, client, now })([{ role: "user", content: "看看清单" }]);
+  assert.match(answer, /输出上限/);
+});
+
+test("达到轮次上限时把已保存的操作一并报告", async (t) => {
+  const tasks = await createStore(t);
+  const script = [
+    { toolCalls: [{ id: "call-1", name: "create_task", args: { title: "买牛奶" } }] },
+    ...Array.from({ length: 10 }, (_, index) => ({
+      toolCalls: [{ id: `call-${index + 2}`, name: "list_tasks", args: {} }],
+    })),
+  ];
+  const { client } = createScriptedClient(script);
+  const answer = await createAgent({ tasks, client, now })([{ role: "user", content: "看看清单" }]);
+  assert.match(answer, /已记下「买牛奶」/);
+  assert.match(answer, /先停下来/);
+  assert.equal(tasks.list().length, 1);
 });
 
 test("过长的对话历史会被截断到上限", async (t) => {
