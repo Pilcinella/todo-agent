@@ -1,8 +1,276 @@
+import type OpenAI from "openai";
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from "openai/resources/chat/completions";
+import { z } from "zod";
 import type { ChatMessage } from "../shared/chat.ts";
+import { getModelClient, model as defaultModel } from "./model.ts";
+import type { TaskStore } from "./task-store.ts";
 
 export type { ChatMessage } from "../shared/chat.ts";
 
-// 从这里开始实现智能体。messages 包含本轮对话历史，最后一条是最新的用户消息。
-export async function reply(_messages: ChatMessage[]): Promise<string> {
-  return "你好，欢迎使用小明智能体";
+// 一轮对话里最多进行多少批「模型调用工具 → 回读结果」，防止模型陷入循环。
+const MAX_TOOL_ROUNDS = 6;
+// 随请求注入模型的历史条数上限；正常对话远达不到，仅防御超长请求（app 层另有 1mb 硬上限）。
+const MAX_HISTORY = 40;
+// 「今天」的判定固定按北京时间，不依赖运行环境的时区。
+const TIME_ZONE = "Asia/Shanghai";
+
+type StoredTask = ReturnType<TaskStore["list"]>[number];
+
+// 模型传来的参数是不可信输入：先过 zod 再进 TaskStore，校验失败以工具结果的形式回喂给模型自纠。
+const createTaskArgs = z.strictObject({ title: z.string().trim().min(1).max(200) });
+const updateTaskArgs = z
+  .strictObject({
+    number: z.coerce.number().int().min(1),
+    title: z.string().trim().min(1).max(200).optional(),
+    done: z.boolean().optional(),
+  })
+  .refine(
+    (args) => args.title !== undefined || args.done !== undefined,
+    "至少要修改 title 或 done 其一",
+  );
+const deleteTaskArgs = z.strictObject({ number: z.coerce.number().int().min(1) });
+
+// 模型面向清单用序号而不是任务 ID：序号短、不会抄错。代价是删除后编号会变化，
+// 因此每次修改类工具的结果都回传最新清单，让模型保持同步。
+const tools: ChatCompletionTool[] = [
+  {
+    type: "function",
+    function: {
+      name: "list_tasks",
+      description: "查看用户的全部任务，返回每条的序号、标题和完成状态。",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "create_task",
+      description:
+        "新建一条未完成任务。title 用提炼后的简洁任务名，不要包含「帮我」「记一下」等口语。",
+      parameters: {
+        type: "object",
+        properties: { title: { type: "string", description: "任务标题，1 到 200 个字符" } },
+        required: ["title"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_task",
+      description: "按清单序号修改一条任务：标记完成或恢复未完成（done），或修改标题（title）。",
+      parameters: {
+        type: "object",
+        properties: {
+          number: { type: "integer", description: "系统提示或工具结果里清单的序号" },
+          done: { type: "boolean", description: "true 表示已完成，false 表示恢复为未完成" },
+          title: { type: "string", description: "新的任务标题" },
+        },
+        required: ["number"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_task",
+      description: "按清单序号永久删除一条任务。",
+      parameters: {
+        type: "object",
+        properties: { number: { type: "integer", description: "系统提示或工具结果里清单的序号" } },
+        required: ["number"],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+export interface AgentOptions {
+  tasks: TaskStore;
+  /** 测试时注入脚本化的假客户端；不注入则在首次收到消息时才创建真实客户端。 */
+  client?: OpenAI;
+  /** 测试时覆盖模型名。 */
+  model?: string;
+  /** 测试时固定当前时间。 */
+  now?: () => Date;
+}
+
+export function createAgent({
+  tasks,
+  client: injected,
+  model = defaultModel,
+  now = () => new Date(),
+}: AgentOptions) {
+  // 延迟创建客户端：缺少 DEEPSEEK_API_KEY 时服务仍能启动，任务 API 照常可用。
+  let client: OpenAI | undefined = injected;
+
+  return async function reply(messages: ChatMessage[]): Promise<string> {
+    try {
+      const openai = (client ??= getModelClient());
+      return await converse(openai, messages);
+    } catch (error) {
+      console.error("智能体调用失败：", error);
+      if (error instanceof Error && error.message.includes("DEEPSEEK_API_KEY")) {
+        return "我还没接入模型：请在项目根目录的 .env 里填写 DEEPSEEK_API_KEY，然后重启服务。";
+      }
+      return "我暂时联系不上模型服务，请稍后再试一次。";
+    }
+  };
+
+  async function converse(openai: OpenAI, history: ChatMessage[]): Promise<string> {
+    const conversation: ChatCompletionMessageParam[] = [
+      { role: "system", content: systemPrompt() },
+      ...history
+        .slice(-MAX_HISTORY)
+        .map((message) => ({ role: message.role, content: message.content })),
+    ];
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const completion = await openai.chat.completions.create({
+        model,
+        messages: conversation,
+        tools,
+      });
+      const message = completion.choices[0]?.message;
+      const toolCalls = message?.tool_calls ?? [];
+      if (!message || toolCalls.length === 0) {
+        return message?.content?.trim() || "（这条消息我没有想好怎么回，请换个说法再试一次。）";
+      }
+      conversation.push(message);
+      // 同一批工具调用共享开始时的清单快照：序号按模型看到的清单解析，先删后改不会错位。
+      const snapshot = tasks.list();
+      for (const call of toolCalls) {
+        // 只注册了 function 类型工具；万一模型返回其他类型，走「未知操作」分支回喂错误。
+        const [name, rawArgs] =
+          call.type === "function"
+            ? [call.function.name, call.function.arguments]
+            : [`custom:${call.type}`, "{}"];
+        conversation.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content: JSON.stringify(execute(name, rawArgs, snapshot)),
+        });
+      }
+    }
+    return "这轮要处理的操作有点多，我先停下来了。可以把刚才的话拆成几句，一句一句来。";
+  }
+
+  function execute(name: string, rawArgs: string, snapshot: StoredTask[]) {
+    let args: unknown;
+    try {
+      args = JSON.parse(rawArgs || "{}");
+    } catch {
+      return { error: "参数不是有效的 JSON，请修正后重新调用。" };
+    }
+
+    switch (name) {
+      case "list_tasks":
+        return { tasks: numbered(tasks.list()) };
+
+      case "create_task": {
+        const parsed = createTaskArgs.safeParse(args);
+        if (!parsed.success) return invalidArgs(parsed.error);
+        const created = tasks.create(parsed.data.title);
+        const list = tasks.list();
+        return { created: describe(list, created), tasks: numbered(list) };
+      }
+
+      case "update_task": {
+        const parsed = updateTaskArgs.safeParse(args);
+        if (!parsed.success) return invalidArgs(parsed.error);
+        const target = snapshot[parsed.data.number - 1];
+        if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
+        const { number: _number, ...changes } = parsed.data;
+        const updated = tasks.update(target.id, changes);
+        if (!updated) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
+        const list = tasks.list();
+        return { updated: describe(list, updated), tasks: numbered(list) };
+      }
+
+      case "delete_task": {
+        const parsed = deleteTaskArgs.safeParse(args);
+        if (!parsed.success) return invalidArgs(parsed.error);
+        const target = snapshot[parsed.data.number - 1];
+        if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
+        if (!tasks.remove(target.id)) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
+        return {
+          deleted: { number: parsed.data.number, title: target.title },
+          tasks: numbered(tasks.list()),
+        };
+      }
+
+      default:
+        return {
+          error: `未知操作「${name}」。可用的操作：list_tasks、create_task、update_task、delete_task。`,
+        };
+    }
+  }
+
+  function numbered(list: StoredTask[]) {
+    return list.map((task, index) => ({ number: index + 1, title: task.title, done: task.done }));
+  }
+
+  function describe(list: StoredTask[], task: StoredTask) {
+    return {
+      number: list.findIndex((item) => item.id === task.id) + 1,
+      title: task.title,
+      done: task.done,
+    };
+  }
+
+  function systemPrompt() {
+    return [
+      "你是「小明」，一个待办清单智能体，用简体中文和用户交流，帮助他们管理任务。",
+      "",
+      `当前时间：${formatNow(now())}（${TIME_ZONE}）。`,
+      "",
+      "用户的任务清单如下，工具参数里的 number 指这里的序号：",
+      formatTaskList(),
+      "",
+      "工作方式：",
+      "- 需要查看、创建、修改、删除任务时调用对应的工具，不要凭记忆或编造回答。",
+      "- 一条消息里有几件事就依次处理几件事。",
+      "- 用户提到的任务如果有多条都能对上，先列出来请用户确认，不要擅自挑一条。",
+      "- 新任务的标题要提炼得简洁明确：「帮我记一下买牛奶」的标题是「买牛奶」。",
+      "- 工具返回错误时按提示修正参数重试；仍不行就如实告诉用户，不要假装成功。",
+      "- 操作完成后用一两句话告诉用户结果；展示清单时逐条注明完成状态（已完成 / 未完成）。",
+      "",
+      "风格自然简短。与任务无关的聊天直接回答，不必调用工具。",
+    ].join("\n");
+  }
+
+  function formatTaskList() {
+    const list = tasks.list();
+    if (list.length === 0) return "（清单为空）";
+    return list
+      .map((task, index) => `${index + 1}. [${task.done ? "已完成" : "未完成"}] ${task.title}`)
+      .join("\n");
+  }
+}
+
+function formatNow(date: Date) {
+  const parts = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("weekday")} ${get("hour")}:${get("minute")}`;
+}
+
+function invalidArgs(error: z.ZodError) {
+  const detail = error.issues
+    .map((issue) => `${issue.path.join(".") || "参数"}：${issue.message}`)
+    .join("；");
+  return { error: `参数无效（${detail}）。请按错误提示修正参数后重新调用这个工具。` };
 }
