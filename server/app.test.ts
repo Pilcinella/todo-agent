@@ -9,6 +9,8 @@ import type { ChatMessage, ConfirmAction } from "../shared/chat.ts";
 import { createApp, type AppDependencies } from "./app.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
+const NOW = new Date("2026-11-26T08:00:00.000Z"); // 北京时间 2026-11-26
+
 async function startTestApp(t: TestContext, replyImpl?: AppDependencies["reply"]) {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -18,6 +20,7 @@ async function startTestApp(t: TestContext, replyImpl?: AppDependencies["reply"]
   const reply: AppDependencies["reply"] = replyImpl ?? (async () => ({ content: "收到" }));
   const app = createApp({
     tasks: createJsonTaskStore(filename),
+    now: () => NOW,
     async reply(messages, selection) {
       conversations.push(messages);
       selections.push(selection);
@@ -75,9 +78,73 @@ test("任务 API 拒绝无效输入并区分不存在的任务", async (t) => {
   assert.equal((await request("DELETE", "/api/tasks/missing")).status, 404);
 });
 
+test("任务 API 返回按后果与紧迫度计算的优先级", async (t) => {
+  const { request } = await startTestApp(t);
+  const collection = "/api/tasks";
+
+  const urgent = await request("POST", collection, {
+    title: "交房租",
+    dueDate: "2026-11-27", // 明天到期（NOW 是 2026-11-26）
+    impact: "重",
+    effort: "小",
+  });
+  assert.equal(urgent.status, 201);
+  assert.equal(urgent.body.priority, "高");
+  assert.equal(urgent.body.impact, "重");
+  assert.equal(urgent.body.effort, "小");
+
+  const light = await request("POST", collection, {
+    title: "买牛奶",
+    impact: "轻",
+    effort: "小",
+  });
+  assert.equal(light.body.priority, "低");
+
+  const deferred = await request("POST", collection, {
+    title: "不急的房租",
+    dueDate: "2026-11-27",
+    impact: "重",
+    effort: "小",
+    urgency: "不紧迫",
+  });
+  assert.equal(deferred.body.priority, "中");
+
+  const explicit = await request("POST", collection, {
+    title: "重要的牛奶",
+    impact: "轻",
+    effort: "小",
+    priority: "高",
+  });
+  assert.equal(explicit.body.priority, "高");
+});
+
+test("任务 API 修改截止日期后优先级随之变化", async (t) => {
+  const { request } = await startTestApp(t);
+  const created = await request("POST", "/api/tasks", {
+    title: "交报告",
+    dueDate: "2026-12-31", // 一个多月后：重 + 不紧迫 = 中
+    impact: "重",
+    effort: "中",
+  });
+  assert.equal(created.body.priority, "中");
+
+  const updated = await request("PATCH", `/api/tasks/${created.body.id}`, {
+    dueDate: "2026-11-27",
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.priority, "高");
+});
+
+test("任务 API 拒绝非法的后果、任务量和优先级", async (t) => {
+  const { request } = await startTestApp(t);
+  assert.equal((await request("POST", "/api/tasks", { title: "x", impact: "大" })).status, 400);
+  assert.equal((await request("POST", "/api/tasks", { title: "x", effort: "特" })).status, 400);
+  assert.equal((await request("POST", "/api/tasks", { title: "x", priority: "最高" })).status, 400);
+});
+
 test("更新已有 JSON 清单时保留其他任务和扩展字段", async (t) => {
   const { request, filename } = await startTestApp(t);
-  const first = { id: "a", title: "买牛奶", done: false, priority: 1 };
+  const first = { id: "a", title: "买牛奶", done: false, tags: ["errand"] };
   const second = { id: "b", title: "取快递", done: false };
   await writeFile(filename, JSON.stringify([first, second]));
 

@@ -8,7 +8,7 @@ let failed = 0;
 let passed = 0;
 
 /**
- * @typedef {{ title: string, done?: boolean, dueDate?: string }} SeedTask
+ * @typedef {{ title: string, done?: boolean, dueDate?: string, impact?: string, effort?: string, urgency?: string, priority?: string }} SeedTask
  * @typedef {Record<string, unknown>[]} TaskList
  * @typedef {{ label: string, op: string, taskId?: string, fields?: Record<string, unknown> }} ConfirmAction
  * @typedef {{ actions: ConfirmAction[] }} ConfirmList
@@ -279,6 +279,109 @@ const scenarios = [
       return issues;
     },
   },
+  {
+    name: "属性：创建时显式指定优先级和任务量",
+    turns: ["帮我记一下明天交报告，优先级高，任务量中"],
+    verify({ snapshots }) {
+      const issues = [];
+      const task = snapshots[0]?.[0];
+      if (!String(task?.title).includes("交报告")) issues.push("标题应含「交报告」");
+      if (task?.dueDate !== dateOffset(1))
+        issues.push(`「明天」应换算为 ${dateOffset(1)}，实际 ${task?.dueDate}`);
+      if (task?.priority !== "高") issues.push(`优先级应为「高」，实际 ${task?.priority}`);
+      if (task?.effort !== "中") issues.push(`任务量应为「中」，实际 ${task?.effort}`);
+      return issues;
+    },
+  },
+  {
+    name: "属性：修改优先级；模糊说法仍自主判断任务量",
+    seed: [{ title: "整理衣柜" }],
+    turns: ["整理衣柜优先级提到高", "这事挺麻烦的，帮我记一下换机油"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.[0]?.priority !== "高")
+        issues.push(`应把「整理衣柜」的优先级改为高，实际 ${snapshots[0]?.[0]?.priority}`);
+      const oil = snapshots[1]?.find((task) => String(task.title).includes("机油"));
+      if (!oil) {
+        issues.push("应创建「换机油」任务");
+      } else {
+        // 「挺麻烦」只是模糊感受，不能用作判断依据；但仍应按标准自主给出任务量和优先级。
+        if (!["小", "中", "大"].includes(String(oil.effort)))
+          issues.push(`应自主判断任务量，实际 ${oil.effort}`);
+        if (!["高", "中", "低"].includes(String(oil.priority)))
+          issues.push(`应自主给出有效优先级，实际 ${oil.priority}`);
+      }
+      return issues;
+    },
+  },
+  {
+    name: "评估：明天交房租自动判为高优先级",
+    turns: ["帮我记一下明天交房租"],
+    verify({ snapshots }) {
+      const issues = [];
+      const task = snapshots[0]?.[0];
+      if (task?.impact !== "重")
+        issues.push(`交房租涉及金钱，后果应为「重」，实际 ${task?.impact}`);
+      if (task?.effort !== "小")
+        issues.push(`缴费属于几分钟的原子动作，任务量应为「小」，实际 ${task?.effort}`);
+      if (task?.dueDate !== dateOffset(1))
+        issues.push(`「明天」应换算为 ${dateOffset(1)}，实际 ${task?.dueDate}`);
+      if (task?.priority !== "高")
+        issues.push(`明天到期的金钱事项优先级应为「高」，实际 ${task?.priority}`);
+      return issues;
+    },
+  },
+  {
+    name: "评估：买牛奶自动判为低优先级",
+    turns: ["帮我记一下买牛奶"],
+    verify({ snapshots }) {
+      const issues = [];
+      const task = snapshots[0]?.[0];
+      if (task?.impact !== "轻")
+        issues.push(`买牛奶属于采购，后果应为「轻」，实际 ${task?.impact}`);
+      if (task?.effort !== "小")
+        issues.push(`买一样具体的东西任务量应为「小」，实际 ${task?.effort}`);
+      if (task?.priority !== "低")
+        issues.push(`没有截止时间的采购优先级应为「低」，实际 ${task?.priority}`);
+      return issues;
+    },
+  },
+  {
+    name: "评估：用户说不急时紧迫度下调",
+    turns: ["帮我记一下明天交房租，不急"],
+    verify({ snapshots }) {
+      const issues = [];
+      const task = snapshots[0]?.[0];
+      if (task?.impact !== "重") issues.push(`交房租后果应为「重」，实际 ${task?.impact}`);
+      if (task?.priority !== "中")
+        issues.push(`「不急」应把紧迫度压到不紧迫，优先级应为「中」，实际 ${task?.priority}`);
+      return issues;
+    },
+  },
+  {
+    name: "评估：用户直接指定优先级时覆盖自动计算",
+    turns: ["帮我记一下买牛奶，优先级高"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.[0]?.priority !== "高")
+        issues.push(`显式指定后优先级应为「高」，实际 ${snapshots[0]?.[0]?.priority}`);
+      return issues;
+    },
+  },
+  {
+    name: "评估：改期后优先级自动重算",
+    seed: [{ title: "交报告", dueDate: dateOffset(30), impact: "重", effort: "中" }],
+    turns: ["交报告提前到明天"],
+    verify({ snapshots }) {
+      const issues = [];
+      if (snapshots[0]?.length !== 1) issues.push("不应增删任务");
+      if (snapshots[0]?.[0]?.dueDate !== dateOffset(1))
+        issues.push(`截止日期应改为 ${dateOffset(1)}，实际 ${snapshots[0]?.[0]?.dueDate}`);
+      if (snapshots[0]?.[0]?.priority !== "高")
+        issues.push(`提前到明天后优先级应为「高」，实际 ${snapshots[0]?.[0]?.priority}`);
+      return issues;
+    },
+  },
 ];
 
 async function api(path, init) {
@@ -304,6 +407,10 @@ async function reset(/** @type {SeedTask[]} */ seed = []) {
     const task = await plain("POST", "/api/tasks", {
       title: item.title,
       ...(item.dueDate ? { dueDate: item.dueDate } : {}),
+      ...(item.impact ? { impact: item.impact } : {}),
+      ...(item.effort ? { effort: item.effort } : {}),
+      ...(item.urgency ? { urgency: item.urgency } : {}),
+      ...(item.priority ? { priority: item.priority } : {}),
     });
     if (item.done) await plain("PATCH", `/api/tasks/${task.id}`, { done: true });
     created.push({ ...task, done: item.done ?? false });

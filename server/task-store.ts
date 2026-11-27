@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { effortSchema, impactSchema, prioritySchema, urgencySchema } from "./assessment.ts";
 
 // 截止日期按自然日存储，格式 YYYY-MM-DD，且必须是真实存在的日期。
 // 注意 Date.parse 对「2026-02-30」这类溢出日期会滚动到下个月，不能只查 NaN。
@@ -18,14 +19,25 @@ const storedTask = z.looseObject({
   title: z.string(),
   done: z.boolean(),
   dueDate: dueDateSchema.optional(),
+  // 后果维度由智能体判断；紧迫度、优先级只在用户显式指定时落盘，否则随时按截止日期推导。
+  impact: impactSchema.optional(),
+  urgency: urgencySchema.optional(),
+  priority: prioritySchema.optional(),
+  effort: effortSchema.optional(),
 });
 const taskList = z.array(storedTask);
-type Task = z.infer<typeof storedTask>;
-type TaskChanges = Partial<Pick<Task, "title" | "done" | "dueDate">>;
+export type Task = z.infer<typeof storedTask>;
+export type TaskChanges = Partial<
+  Pick<Task, "title" | "done" | "dueDate" | "impact" | "urgency" | "priority" | "effort">
+>;
+/** create 可选携带的扩展字段。 */
+export type TaskDraft = Partial<
+  Pick<Task, "dueDate" | "impact" | "urgency" | "priority" | "effort">
+>;
 
 export interface TaskStore {
   list(): Task[];
-  create(title: string, fields?: { dueDate?: string }): Task;
+  create(title: string, fields?: TaskDraft): Task;
   update(id: string, changes: TaskChanges): Task | undefined;
   remove(id: string): boolean;
 }
@@ -53,6 +65,10 @@ export function createJsonTaskStore(filename: string): TaskStore {
         title,
         done: false,
         ...(fields?.dueDate ? { dueDate: fields.dueDate } : {}),
+        ...(fields?.impact ? { impact: fields.impact } : {}),
+        ...(fields?.urgency ? { urgency: fields.urgency } : {}),
+        ...(fields?.priority ? { priority: fields.priority } : {}),
+        ...(fields?.effort ? { effort: fields.effort } : {}),
       };
       save([...list(), task]);
       return task;
@@ -64,8 +80,10 @@ export function createJsonTaskStore(filename: string): TaskStore {
       if (!task) return undefined;
 
       Object.assign(task, changes);
-      // 显式传 undefined 表示清除截止日期；补丁里没提到的字段不受影响。
-      if ("dueDate" in changes && changes.dueDate === undefined) delete task.dueDate;
+      // 显式传 undefined 表示清除该可选字段；补丁里没提到的字段不受影响。
+      for (const field of ["dueDate", "impact", "urgency", "priority", "effort"] as const) {
+        if (field in changes && changes[field] === undefined) delete task[field];
+      }
       save(tasks);
       return task;
     },

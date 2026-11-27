@@ -3,6 +3,8 @@ export interface Task {
   title: string;
   done: boolean;
   dueDate?: string;
+  priority?: string;
+  effort?: string;
 }
 
 export async function fetchTasks(): Promise<Task[]> {

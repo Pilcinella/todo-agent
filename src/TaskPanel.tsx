@@ -16,7 +16,11 @@ function dueLabel(dueDate?: string) {
   return { text: dueDate.slice(5), tone: "later" as const };
 }
 
-// 待办按紧急程度排：逾期 → 今天 → 有日期（近的在前）→ 无日期；已完成保持原顺序在后。
+// 同等紧急下高优先级的排前面；没标优先级的排最后（保持创建顺序）。
+const priorityRank = (task: Task) =>
+  task.priority === "高" ? 0 : task.priority === "中" ? 1 : task.priority === "低" ? 2 : 3;
+
+// 待办按紧急程度排：逾期 → 今天 → 有日期（近的在前）→ 无日期；同层内按优先级；已完成保持原顺序在后。
 function sortPending(tasks: Task[]) {
   const today = localToday();
   return [...tasks].sort((a, b) => {
@@ -27,10 +31,12 @@ function sortPending(tasks: Task[]) {
     };
     if (rank(a) !== rank(b)) return rank(a) - rank(b);
     if (rank(a) === 2 && (!a.dueDate || !b.dueDate)) {
-      if (!a.dueDate && !b.dueDate) return 0;
-      return a.dueDate ? 1 : -1; // 无日期的保持创建顺序，排最后
+      if (!a.dueDate && !b.dueDate) return priorityRank(a) - priorityRank(b);
+      return a.dueDate ? 1 : -1; // 无日期的排最后
     }
-    return (a.dueDate ?? "").localeCompare(b.dueDate ?? "");
+    const byDate = (a.dueDate ?? "").localeCompare(b.dueDate ?? "");
+    if (byDate !== 0) return byDate;
+    return priorityRank(a) - priorityRank(b);
   });
 }
 
@@ -94,7 +100,17 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
                 />
                 <div className="info">
                   <span className="title">{task.title}</span>
-                  {due && <span className={`due ${due.tone}`}>{due.text}</span>}
+                  {(due || task.priority || task.effort) && (
+                    <span className="meta">
+                      {due && <span className={`due ${due.tone}`}>{due.text}</span>}
+                      {task.priority && (
+                        <span className={`priority p-${task.priority}`}>
+                          优先级 {task.priority}
+                        </span>
+                      )}
+                      {task.effort && <span className="effort">任务量 {task.effort}</span>}
+                    </span>
+                  )}
                 </div>
                 <button
                   className="remove"

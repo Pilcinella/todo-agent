@@ -34,6 +34,10 @@ paths:
                   type: string
                   format: date
                   description: 截止日期 YYYY-MM-DD，可选
+                impact: { $ref: "#/components/schemas/Impact" }
+                effort: { $ref: "#/components/schemas/Effort" }
+                urgency: { $ref: "#/components/schemas/Urgency" }
+                priority: { $ref: "#/components/schemas/Priority" }
       responses:
         "201":
           description: 新建的任务
@@ -49,7 +53,7 @@ paths:
         schema: { type: string }
     patch:
       operationId: updateTask
-      summary: 修改标题、完成状态或截止日期
+      summary: 修改标题、完成状态、截止日期、后果、任务量、紧迫度或优先级
       requestBody:
         required: true
         content:
@@ -65,6 +69,10 @@ paths:
                   type: string
                   format: date
                   description: 截止日期 YYYY-MM-DD，可选
+                impact: { $ref: "#/components/schemas/Impact" }
+                effort: { $ref: "#/components/schemas/Effort" }
+                urgency: { $ref: "#/components/schemas/Urgency" }
+                priority: { $ref: "#/components/schemas/Priority" }
       responses:
         "200":
           description: 更新后的任务
@@ -87,6 +95,22 @@ components:
       description: 首尾空白会自动去除，去除后长度应为 1 至 200
       minLength: 1
       maxLength: 200
+    Impact:
+      type: string
+      enum: [重, 轻]
+      description: 后果维度。重 = 工作/学业/医疗/金钱/证件/出行预订/他人承诺/安全；轻 = 采购/家务/娱乐/自我提升
+    Urgency:
+      type: string
+      enum: [紧迫, 近期, 不紧迫]
+      description: 用户显式指定的紧迫度，覆盖按截止日期推断的结果；不指定时由服务端按截止日期划分
+    Priority:
+      type: string
+      enum: [高, 中, 低]
+      description: 有效优先级。请求中填写表示用户显式指定，覆盖自动计算；响应中为按后果 × 紧迫度计算（或用户指定）的结果，缺少后果维度的旧任务可能不返回
+    Effort:
+      type: string
+      enum: [小, 中, 大]
+      description: 任务量。大 = 多步骤/超过 1 小时/外部协调或出行办理；中 = 30-60 分钟单一事项（范围不明确时默认中）；小 = 几分钟的单一原子动作
     Task:
       type: object
       required: [id, title, done]
@@ -98,6 +122,10 @@ components:
           type: string
           format: date
           description: 截止日期 YYYY-MM-DD，可选
+        impact: { $ref: "#/components/schemas/Impact" }
+        effort: { $ref: "#/components/schemas/Effort" }
+        urgency: { $ref: "#/components/schemas/Urgency" }
+        priority: { $ref: "#/components/schemas/Priority" }
     Error:
       type: object
       required: [error]

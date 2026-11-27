@@ -358,6 +358,12 @@ textarea {
   color: #8a93a6;
   text-decoration: line-through;
 }
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
 .due {
   font-size: 12px;
 }
@@ -372,6 +378,28 @@ textarea {
 }
 .due.later {
   color: #77839a;
+}
+.priority,
+.effort {
+  font-size: 12px;
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+.priority.p-高 {
+  color: #b3261e;
+  background: #fdecea;
+}
+.priority.p-中 {
+  color: #a05f00;
+  background: #fdf3e3;
+}
+.priority.p-低 {
+  color: #52607a;
+  background: #eef1f6;
+}
+.effort {
+  color: #52607a;
+  background: #eef1f6;
 }
 .remove {
   flex: none;
