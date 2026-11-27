@@ -1,11 +1,12 @@
 import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
-import { chatRequestSchema, type ChatMessage } from "../shared/chat.ts";
+import { chatRequestSchema, type ChatMessage, type ConfirmAction } from "../shared/chat.ts";
+import type { AgentReply } from "./agent.ts";
 import type { TaskStore } from "./task-store.ts";
 import { taskRouter } from "./tasks.ts";
 
-interface AppDependencies {
-  reply(messages: ChatMessage[]): Promise<string>;
+export interface AppDependencies {
+  reply(messages: ChatMessage[], selection?: ConfirmAction[]): Promise<AgentReply>;
   tasks: TaskStore;
 }
 
@@ -16,10 +17,14 @@ export function createApp({ reply, tasks }: AppDependencies) {
   app.post("/api/chat", async (req, res) => {
     const input = chatRequestSchema.safeParse(req.body);
     if (!input.success) {
-      return res.status(400).json({ error: "请提供对话记录，并以用户消息结尾。" });
+      const error = input.error.issues.some((issue) => issue.path[0] === "selection")
+        ? "勾选的操作格式不正确，请刷新页面后重试。"
+        : "请提供对话记录，并以用户消息结尾。";
+      return res.status(400).json({ error });
     }
-    const answer = await reply(input.data.messages);
-    res.json({ reply: answer });
+    const answer = await reply(input.data.messages, input.data.selection);
+    // 候选列表挂在回复上返回，前端展示成可勾选的清单；没有时保持原有响应形状。
+    res.json({ reply: answer.content, ...(answer.confirm ? { confirm: answer.confirm } : {}) });
   });
 
   app.use("/api/tasks", taskRouter(tasks));

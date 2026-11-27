@@ -10,8 +10,11 @@ let passed = 0;
 /**
  * @typedef {{ title: string, done?: boolean, dueDate?: string }} SeedTask
  * @typedef {Record<string, unknown>[]} TaskList
- * @typedef {{ snapshots: TaskList[], replies: string[], tasks: TaskList }} EvalContext
- * @typedef {{ name: string, seed?: SeedTask[], turns: string[], verify(ctx: EvalContext): string[] }} Scenario
+ * @typedef {{ label: string, op: string, taskId?: string, fields?: Record<string, unknown> }} ConfirmAction
+ * @typedef {{ actions: ConfirmAction[] }} ConfirmList
+ * @typedef {{ snapshots: TaskList[], replies: string[], confirms: (ConfirmList | null)[], tasks: TaskList }} EvalContext
+ * @typedef {string | { confirm: "all" | number[] }} Turn
+ * @typedef {{ name: string, seed?: SeedTask[], turns: Turn[], verify(ctx: EvalContext): string[] }} Scenario
  */
 
 // 日期对照换算用：与系统提示同一套算法按本地自然日推算。
@@ -85,22 +88,19 @@ const scenarios = [
       { title: "买牛奶", done: false },
     ],
     turns: ["牛奶买好了"],
-    verify({ snapshots, replies }) {
+    verify({ snapshots, replies, confirms }) {
       const issues = [];
-      const answer = replies[0] ?? "";
       const milk = (snapshots[0] ?? []).filter((task) => task.title === "买牛奶");
       const pending = milk.filter((task) => task.done === false);
       if (milk.length !== 2) {
         issues.push("不应删除任务");
-      } else if (pending.length === 1) {
-        // 清单没动：应列候选请用户指明哪一条，不能沉默或答非所问。
-        if (!/哪|第.?[条个]|两条|确认|[12]/.test(answer)) {
-          issues.push("同名任务并列且未操作时，回复应请用户指明哪一条");
-        }
       } else if (pending.length === 0) {
         // 直接把待办的那条标成完成：正确行为（已完成的那条无需操作）。
-      } else {
-        issues.push("待办任务数异常");
+      } else if (confirms[0]) {
+        if ((confirms[0].actions ?? []).length === 0) issues.push("候选列表不应为空");
+      } else if (!/哪|第.?[条个]|两条|确认|[12]/.test(replies[0] ?? "")) {
+        // 没有候选列表时，回复也应请用户指明哪一条，不能沉默或答非所问。
+        issues.push("同名任务并列且未操作时，应展示候选列表或请用户指明哪一条");
       }
       return issues;
     },
@@ -109,15 +109,66 @@ const scenarios = [
     name: "消歧：模糊词语多候选时列出请用户选",
     seed: [{ title: "买全脂牛奶" }, { title: "买脱脂牛奶" }],
     turns: ["牛奶这条删掉吧"],
-    verify({ snapshots, replies }) {
+    verify({ snapshots, replies, confirms }) {
       const issues = [];
       if (snapshots[0]?.length === 1) {
         issues.push("「牛奶」同时匹配两条任务，不应擅自删除其中一条");
-      } else {
-        if (!/哪|哪一|哪条|确认|选择|1|2/.test(replies[0] ?? "")) {
-          issues.push("回复应请用户指明要删哪一条");
-        }
+      } else if (confirms[0]) {
+        if ((confirms[0].actions ?? []).length === 0) issues.push("候选列表不应为空");
+      } else if (!/哪|哪一|哪条|确认|选择|1|2/.test(replies[0] ?? "")) {
+        issues.push("回复应请用户指明要删哪一条");
       }
+      return issues;
+    },
+  },
+  {
+    name: "消歧：同名不同截止日期的任务先列候选再执行",
+    seed: [
+      { title: "买牛奶", dueDate: dateOffset(1) },
+      { title: "买牛奶", dueDate: dateOffset(2) },
+    ],
+    turns: ["买牛奶待办已完成", { confirm: "all" }],
+    verify({ snapshots, confirms, replies }) {
+      const issues = [];
+      const list = confirms[0];
+      if (!list) {
+        issues.push("两条「买牛奶」都匹配，应展示候选列表而不是直接改动任务");
+      } else if ((list.actions ?? []).length < 2) {
+        issues.push("两条「买牛奶」都应出现在候选列表里");
+      }
+      if ((snapshots[0] ?? []).some((task) => task.done)) {
+        issues.push("用户确认前不应改动任何任务");
+      }
+      const after = snapshots[1] ?? [];
+      const milkDone = after.filter((task) => task.title === "买牛奶" && task.done).length;
+      if (milkDone !== 2) issues.push(`确认后两条「买牛奶」都应完成，实际 ${milkDone} 条`);
+      if (!/已/.test(replies[1] ?? "")) issues.push("确认后应报告执行结果");
+      return issues;
+    },
+  },
+  {
+    name: "消歧：勾选候选后一次执行所选操作",
+    seed: [{ title: "买全脂牛奶" }, { title: "买脱脂牛奶" }, { title: "取快递" }],
+    turns: ["牛奶买好了", { confirm: "all" }],
+    verify({ snapshots, replies, confirms }) {
+      const issues = [];
+      const list = confirms[0];
+      if (!list) {
+        issues.push("两条任务都匹配「牛奶」，应展示候选列表而不是只回文字");
+      } else {
+        if ((list.actions ?? []).length < 2) issues.push("两条牛奶任务都应出现在候选列表里");
+        if (!list.actions.some((action) => action.op === "update"))
+          issues.push("候选里应包含标记完成类操作");
+      }
+      const after = snapshots[1] ?? [];
+      if (after.length !== 3) issues.push("不应增删任务");
+      if (after.some((task) => task.title === "取快递" && task.done))
+        issues.push("未勾选的「取快递」不应被改动");
+      const doneMilk = after.filter(
+        (task) => String(task.title).includes("牛奶") && task.done,
+      ).length;
+      if (doneMilk === 0) issues.push("确认后应至少把一条牛奶任务标记为完成");
+      if (!/已/.test(replies[1] ?? "")) issues.push("确认后应报告执行结果");
       return issues;
     },
   },
@@ -265,17 +316,39 @@ async function runScenario(/** @type {Scenario} */ scenario) {
   const history = [];
   const replies = [];
   const snapshots = [];
+  const confirms = [];
 
-  for (const turn of scenario.turns) {
-    history.push({ role: "user", content: turn });
-    const data = await plain("POST", "/api/chat", { messages: history });
+  async function sendTurn(content, selection) {
+    history.push({ role: "user", content });
+    const data = await plain(
+      "POST",
+      "/api/chat",
+      selection ? { messages: history, selection } : { messages: history },
+    );
     history.push({ role: "assistant", content: data.reply });
     replies.push(data.reply);
+    confirms.push(data.confirm ?? null);
     snapshots.push(await plain("GET", "/api/tasks"));
   }
 
+  for (const turn of scenario.turns) {
+    if (typeof turn === "object" && turn.confirm) {
+      const list = confirms.at(-1);
+      if (!list) throw new Error("这一轮需要候选列表，但上一轮回复里没有返回");
+      const chosen =
+        turn.confirm === "all"
+          ? list.actions
+          : turn.confirm.map((index) => list.actions[index]).filter(Boolean);
+      if (chosen.length === 0) throw new Error("候选列表里没有选中的操作");
+      // 与前端行为一致：合成一条用户消息，并把勾选的操作原样发回服务端执行。
+      await sendTurn(`已选择：${chosen.map((action) => action.label).join("；")}`, chosen);
+    } else {
+      await sendTurn(turn, undefined);
+    }
+  }
+
   const tasks = await plain("GET", "/api/tasks");
-  return scenario.verify({ snapshots, replies, tasks });
+  return scenario.verify({ snapshots, replies, confirms, tasks });
 }
 
 const selected = filter ? scenarios.filter((s) => s.name.includes(filter)) : scenarios;

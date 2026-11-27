@@ -5,20 +5,23 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ChatMessage } from "../shared/chat.ts";
-import { createApp } from "./app.ts";
+import type { ChatMessage, ConfirmAction } from "../shared/chat.ts";
+import { createApp, type AppDependencies } from "./app.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
-async function startTestApp(t: TestContext) {
+async function startTestApp(t: TestContext, replyImpl?: AppDependencies["reply"]) {
   const directory = await mkdtemp(join(tmpdir(), "todo-agent-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filename = join(directory, "tasks.json");
   const conversations: ChatMessage[][] = [];
+  const selections: (ConfirmAction[] | undefined)[] = [];
+  const reply: AppDependencies["reply"] = replyImpl ?? (async () => ({ content: "收到" }));
   const app = createApp({
     tasks: createJsonTaskStore(filename),
-    async reply(messages) {
+    async reply(messages, selection) {
       conversations.push(messages);
-      return "收到";
+      selections.push(selection);
+      return reply(messages, selection);
     },
   });
 
@@ -39,7 +42,7 @@ async function startTestApp(t: TestContext) {
     };
   }
 
-  return { request, conversations, filename };
+  return { request, conversations, selections, filename };
 }
 
 test("任务 API 可以创建、列出、修改和删除任务", async (t) => {
@@ -83,7 +86,7 @@ test("更新已有 JSON 清单时保留其他任务和扩展字段", async (t) =
 });
 
 test("聊天 API 只将有效的完整对话传给智能体，并返回其回复", async (t) => {
-  const { request, conversations } = await startTestApp(t);
+  const { request, conversations, selections } = await startTestApp(t);
   const messages = [
     { role: "user", content: "你好" },
     { role: "assistant", content: "你好！" },
@@ -95,4 +98,42 @@ test("聊天 API 只将有效的完整对话传给智能体，并返回其回复
   const invalid = await request("POST", "/api/chat", { messages: messages.slice(0, 2) });
   assert.equal(invalid.status, 400);
   assert.deepEqual(conversations, [messages]);
+  assert.deepEqual(selections, [undefined]);
+});
+
+test("聊天 API 把勾选的操作原样传给智能体", async (t) => {
+  const { request, conversations, selections } = await startTestApp(t);
+  const action: ConfirmAction = { label: "删除：买牛奶", op: "delete", taskId: "task-1" };
+  const messages = [{ role: "user", content: "已选择：删除：买牛奶" }];
+  const valid = await request("POST", "/api/chat", { messages, selection: [action] });
+  assert.deepEqual(valid, { status: 200, body: { reply: "收到" } });
+  assert.deepEqual(conversations, [messages]);
+  assert.deepEqual(selections, [[action]]);
+});
+
+test("聊天 API 拒绝格式不正确的勾选操作", async (t) => {
+  const { request } = await startTestApp(t);
+  const invalid = await request("POST", "/api/chat", {
+    messages: [{ role: "user", content: "已选择" }],
+    selection: [{ label: "删除", op: "删除" }],
+  });
+  assert.equal(invalid.status, 400);
+  assert.match(String(invalid.body?.error), /格式不正确/);
+});
+
+test("聊天 API 响应里原样带回候选列表", async (t) => {
+  const actions: ConfirmAction[] = [
+    { label: "完成：买牛奶", op: "update", taskId: "task-1", fields: { done: true } },
+  ];
+  const { request } = await startTestApp(t, async () => ({
+    content: "请勾选要执行的操作。",
+    confirm: { actions },
+  }));
+  const valid = await request("POST", "/api/chat", {
+    messages: [{ role: "user", content: "牛奶买好了" }],
+  });
+  assert.deepEqual(valid, {
+    status: 200,
+    body: { reply: "请勾选要执行的操作。", confirm: { actions } },
+  });
 });

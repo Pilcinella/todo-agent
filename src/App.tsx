@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import type { ChatMessage } from "../shared/chat.ts";
+import type { ChatDisplayMessage, ConfirmAction } from "../shared/chat.ts";
 import { requestReply } from "./chat-client.ts";
 import { ChatHistory } from "./ChatHistory.tsx";
 import { TaskPanel } from "./TaskPanel.tsx";
@@ -11,34 +11,50 @@ function isSendShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
 }
 
 export default function App() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatDisplayMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   // 每轮对话结束后递增，驱动右侧看板重新拉取清单；失败时也可能已有部分写入（收据场景）。
   const [taskRefresh, setTaskRefresh] = useState(0);
+  // 最新的候选列表是否已被取消：取消后折叠成一句提示，不再展示勾选框。
+  const [confirmClosed, setConfirmClosed] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
 
-  async function send(text: string) {
+  async function send(text: string, selection?: ConfirmAction[]) {
     const content = text.trim();
     if (!content || pending) return;
-    const outgoing: ChatMessage[] = [...messages, { role: "user", content }];
+    const outgoing: ChatDisplayMessage[] = [...messages, { role: "user", content }];
     setMessages(outgoing);
     setDraft("");
     setPending(true);
     setError("");
     try {
-      const answer = await requestReply(outgoing);
-      setMessages([...outgoing, { role: "assistant", content: answer }]);
+      const answer = await requestReply(outgoing, selection);
+      setMessages([
+        ...outgoing,
+        {
+          role: "assistant",
+          content: answer.content,
+          ...(answer.confirm ? { confirm: answer.confirm } : {}),
+        },
+      ]);
     } catch (cause) {
       setMessages(messages);
       setDraft(text);
       setError(cause instanceof Error ? `发送失败：${cause.message}` : "发送失败，请重试。");
     } finally {
       setPending(false);
+      setConfirmClosed(false);
       setTaskRefresh((count) => count + 1);
       requestAnimationFrame(() => input.current?.focus());
     }
+  }
+
+  // 勾选确认：所选操作原样发回服务端执行；用户消息按所选操作的说明合成，让对话记录可读。
+  function confirmSelection(actions: ConfirmAction[]) {
+    const labels = actions.map((action) => action.label).join("；");
+    void send(`已选择：${labels}`, actions);
   }
 
   return (
@@ -50,7 +66,14 @@ export default function App() {
       </header>
       <main>
         <div className="chat">
-          <ChatHistory messages={messages} pending={pending} onSelectPrompt={send} />
+          <ChatHistory
+            messages={messages}
+            pending={pending}
+            confirmClosed={confirmClosed}
+            onSelectPrompt={send}
+            onConfirm={confirmSelection}
+            onCancelConfirm={() => setConfirmClosed(true)}
+          />
           <div className="compose">
             {error && (
               <p className="error" role="alert">

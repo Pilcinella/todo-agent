@@ -20,7 +20,8 @@ button {
   cursor: pointer;
 }
 button:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+input:focus-visible {
   outline: 2px solid #1643e7;
   outline-offset: 3px;
 }
@@ -132,7 +133,7 @@ h1 {
   font-size: 12px;
   color: #637086;
 }
-.message div {
+.bubble {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   padding: 13px 17px;
@@ -149,10 +150,80 @@ h1 {
   display: block;
   text-align: right;
 }
-.user div {
+.user .bubble {
   background: #eaf0ff;
   border-color: #dce5ff;
   border-radius: 16px 4px 16px 16px;
+}
+
+/* 消息内的候选操作列表 */
+.confirm {
+  margin-top: 10px;
+  border: 1px solid #d8deea;
+  border-radius: 12px;
+  background: white;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+.confirm-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.confirm-list label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.confirm-list label:hover {
+  background: #f3f5fb;
+}
+.confirm-list input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #1643e7;
+}
+.confirm-bar {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.confirm-apply {
+  border: 0;
+  border-radius: 10px;
+  background: #103ae1;
+  color: white;
+  font-size: 14px;
+  padding: 7px 14px;
+}
+.confirm-apply:disabled {
+  background: #e3e7f1;
+  color: #667289;
+  cursor: default;
+}
+.confirm-dismiss {
+  border: 1px solid #d8deea;
+  border-radius: 10px;
+  background: white;
+  color: #384860;
+  font-size: 14px;
+  padding: 7px 14px;
+}
+.confirm-dismiss:hover {
+  border-color: #1643e7;
+}
+.confirm-note {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #77839a;
 }
 .compose {
   padding: 12px 0 max(18px, env(safe-area-inset-bottom));
