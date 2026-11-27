@@ -3,14 +3,29 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { z } from "zod";
 
-const storedTask = z.looseObject({ id: z.string(), title: z.string(), done: z.boolean() });
+// 截止日期按自然日存储，格式 YYYY-MM-DD，且必须是真实存在的日期。
+// 注意 Date.parse 对「2026-02-30」这类溢出日期会滚动到下个月，不能只查 NaN。
+export const dueDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/u, "截止日期格式应为 YYYY-MM-DD")
+  .refine((value) => {
+    const parsed = new Date(value + "T00:00:00Z");
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }, "截止日期不是真实存在的日期");
+
+const storedTask = z.looseObject({
+  id: z.string(),
+  title: z.string(),
+  done: z.boolean(),
+  dueDate: dueDateSchema.optional(),
+});
 const taskList = z.array(storedTask);
 type Task = z.infer<typeof storedTask>;
-type TaskChanges = Partial<Pick<Task, "title" | "done">>;
+type TaskChanges = Partial<Pick<Task, "title" | "done" | "dueDate">>;
 
 export interface TaskStore {
   list(): Task[];
-  create(title: string): Task;
+  create(title: string, fields?: { dueDate?: string }): Task;
   update(id: string, changes: TaskChanges): Task | undefined;
   remove(id: string): boolean;
 }
@@ -32,8 +47,13 @@ export function createJsonTaskStore(filename: string): TaskStore {
   return {
     list,
 
-    create(title) {
-      const task = { id: randomUUID(), title, done: false };
+    create(title, fields) {
+      const task = {
+        id: randomUUID(),
+        title,
+        done: false,
+        ...(fields?.dueDate ? { dueDate: fields.dueDate } : {}),
+      };
       save([...list(), task]);
       return task;
     },
@@ -44,6 +64,8 @@ export function createJsonTaskStore(filename: string): TaskStore {
       if (!task) return undefined;
 
       Object.assign(task, changes);
+      // 显式传 undefined 表示清除截止日期；补丁里没提到的字段不受影响。
+      if ("dueDate" in changes && changes.dueDate === undefined) delete task.dueDate;
       save(tasks);
       return task;
     },

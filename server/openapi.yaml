@@ -30,6 +30,10 @@ paths:
               required: [title]
               properties:
                 title: { $ref: "#/components/schemas/Title" }
+                dueDate:
+                  type: string
+                  format: date
+                  description: 截止日期 YYYY-MM-DD，可选
       responses:
         "201":
           description: 新建的任务
@@ -45,7 +49,7 @@ paths:
         schema: { type: string }
     patch:
       operationId: updateTask
-      summary: 修改标题或完成状态
+      summary: 修改标题、完成状态或截止日期
       requestBody:
         required: true
         content:
@@ -57,6 +61,10 @@ paths:
               properties:
                 title: { $ref: "#/components/schemas/Title" }
                 done: { type: boolean }
+                dueDate:
+                  type: string
+                  format: date
+                  description: 截止日期 YYYY-MM-DD，可选
       responses:
         "200":
           description: 更新后的任务
@@ -86,6 +94,10 @@ components:
         id: { type: string, format: uuid }
         title: { $ref: "#/components/schemas/Title" }
         done: { type: boolean }
+        dueDate:
+          type: string
+          format: date
+          description: 截止日期 YYYY-MM-DD，可选
     Error:
       type: object
       required: [error]

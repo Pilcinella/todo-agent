@@ -6,7 +6,7 @@ import type {
 import { z } from "zod";
 import type { ChatMessage } from "../shared/chat.ts";
 import { getModelClient, model as defaultModel } from "./model.ts";
-import type { TaskStore } from "./task-store.ts";
+import { dueDateSchema, type TaskStore } from "./task-store.ts";
 
 export type { ChatMessage } from "../shared/chat.ts";
 
@@ -16,20 +16,31 @@ const MAX_TOOL_ROUNDS = 6;
 const MAX_HISTORY = 40;
 // 「今天」的判定固定按北京时间，不依赖运行环境的时区。
 const TIME_ZONE = "Asia/Shanghai";
+const RELATIVE = ["今天", "明天", "后天", "大后天"];
+const SHORT_WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 type StoredTask = ReturnType<TaskStore["list"]>[number];
 
 // 模型传来的参数是不可信输入：先过 zod 再进 TaskStore，校验失败以工具结果的形式回喂给模型自纠。
-const createTaskArgs = z.strictObject({ title: z.string().trim().min(1).max(200) });
+const createTaskArgs = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  dueDate: dueDateSchema.optional(),
+});
 const updateTaskArgs = z
   .strictObject({
     number: z.coerce.number().int().min(1),
     title: z.string().trim().min(1).max(200).optional(),
     done: z.boolean().optional(),
+    dueDate: dueDateSchema.optional(),
+    clearDueDate: z.boolean().optional(),
   })
   .refine(
-    (args) => args.title !== undefined || args.done !== undefined,
-    "至少要修改 title 或 done 其一",
+    (args) =>
+      args.title !== undefined ||
+      args.done !== undefined ||
+      args.dueDate !== undefined ||
+      args.clearDueDate !== undefined,
+    "至少要修改 title、done、dueDate 其一，或用 clearDueDate 清除截止日期",
   );
 const deleteTaskArgs = z.strictObject({ number: z.coerce.number().int().min(1) });
 
@@ -49,10 +60,13 @@ const tools: ChatCompletionTool[] = [
     function: {
       name: "create_task",
       description:
-        "新建一条未完成任务。title 用提炼后的简洁任务名，不要包含「帮我」「记一下」等口语。",
+        "新建一条未完成任务。title 用提炼后的简洁任务名，不要包含「帮我」「记一下」等口语。用户提到截止时间时按系统提示里的日期对照表换算成 YYYY-MM-DD 填入 dueDate；时间说法模糊（如「过几天」）时省略并提醒。",
       parameters: {
         type: "object",
-        properties: { title: { type: "string", description: "任务标题，1 到 200 个字符" } },
+        properties: {
+          title: { type: "string", description: "任务标题，1 到 200 个字符" },
+          dueDate: { type: "string", description: "截止日期 YYYY-MM-DD，未提及则省略" },
+        },
         required: ["title"],
         additionalProperties: false,
       },
@@ -62,13 +76,16 @@ const tools: ChatCompletionTool[] = [
     type: "function",
     function: {
       name: "update_task",
-      description: "按清单序号修改一条任务：标记完成或恢复未完成（done），或修改标题（title）。",
+      description:
+        "按清单序号修改一条任务：标记完成或恢复未完成（done）、修改标题（title）、设置或清除截止日期（dueDate / clearDueDate）。一次可同时修改多项。",
       parameters: {
         type: "object",
         properties: {
           number: { type: "integer", description: "系统提示或工具结果里清单的序号" },
           done: { type: "boolean", description: "true 表示已完成，false 表示恢复为未完成" },
           title: { type: "string", description: "新的任务标题" },
+          dueDate: { type: "string", description: "新的截止日期 YYYY-MM-DD" },
+          clearDueDate: { type: "boolean", description: "true 表示清除截止日期" },
         },
         required: ["number"],
         additionalProperties: false,
@@ -195,7 +212,7 @@ export function createAgent({
       case "create_task": {
         const parsed = createTaskArgs.safeParse(args);
         if (!parsed.success) return invalidArgs(parsed.error);
-        const created = tasks.create(parsed.data.title);
+        const created = tasks.create(parsed.data.title, { dueDate: parsed.data.dueDate });
         const list = tasks.list();
         receipts.push(`已记下「${created.title}」`);
         return { created: describe(list, created), tasks: numbered(list) };
@@ -206,11 +223,14 @@ export function createAgent({
         if (!parsed.success) return invalidArgs(parsed.error);
         const target = snapshot[parsed.data.number - 1];
         if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
-        const { number: _number, ...changes } = parsed.data;
+        const { number: _number, clearDueDate, ...fields } = parsed.data;
+        // clearDueDate: true 表示清除截止日期，其余字段按值更新；都不填则不改动。
+        const changes: { title?: string; done?: boolean; dueDate?: string } = { ...fields };
+        if (clearDueDate) changes.dueDate = undefined;
         const updated = tasks.update(target.id, changes);
         if (!updated) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
         const list = tasks.list();
-        receipts.push(receiptForUpdate(target.title, changes, updated.title));
+        receipts.push(receiptForUpdate(target, parsed.data, updated));
         return { updated: describe(list, updated), tasks: numbered(list) };
       }
 
@@ -235,14 +255,22 @@ export function createAgent({
   }
 
   function numbered(list: StoredTask[]) {
-    return list.map((task, index) => ({ number: index + 1, title: task.title, done: task.done }));
+    const today = localDate(now());
+    return list.map((task, index) => ({
+      number: index + 1,
+      title: task.title,
+      done: task.done,
+      ...(task.dueDate ? { dueDate: task.dueDate, dueState: dueState(task.dueDate, today) } : {}),
+    }));
   }
 
   function describe(list: StoredTask[], task: StoredTask) {
+    const today = localDate(now());
     return {
       number: list.findIndex((item) => item.id === task.id) + 1,
       title: task.title,
       done: task.done,
+      ...(task.dueDate ? { dueDate: task.dueDate, dueState: dueState(task.dueDate, today) } : {}),
     };
   }
 
@@ -252,6 +280,9 @@ export function createAgent({
       "",
       `当前时间：${formatNow(now())}（${TIME_ZONE}）。`,
       "",
+      "日期对照表（用户说相对日期时直接查表换算，不要自行推算）：",
+      dateReference(),
+      "",
       "用户的任务清单如下，工具参数里的 number 指这里的序号：",
       formatTaskList(),
       "",
@@ -260,18 +291,45 @@ export function createAgent({
       "- 一条消息里有几件事就依次处理几件事。",
       "- 用户提到的任务如果有多条都能对上，先列出来请用户确认，不要擅自挑一条。",
       "- 新任务的标题要提炼得简洁明确：「帮我记一下买牛奶」的标题是「买牛奶」。",
+      "- 用户提到截止时间时按日期对照表换算成 YYYY-MM-DD 填入 dueDate；说法模糊（如「过几天」）时省略并提醒。",
+      "- 工具结果里的 dueState 和清单标注由系统按当前日期算好（如「已逾期 2 天」「今天到期」），直接引用，不要自己算天数。",
+      "- 回答「今天有哪些任务到期」时，列出今天到期和已逾期未完成的任务，逾期天数按标注引用。",
       "- 工具返回错误时按提示修正参数重试；仍不行就如实告诉用户，不要假装成功。",
-      "- 操作完成后用一两句话告诉用户结果；展示清单时逐条注明完成状态（已完成 / 未完成）。",
+      "- 操作完成后用一两句话告诉用户结果；展示清单时逐条注明完成状态和到期情况。",
       "",
       "风格自然简短。与任务无关的聊天直接回答，不必调用工具。",
     ].join("\n");
   }
 
+  // 对照表覆盖用户口语里的常见相对说法；周X 已过去时取下周（与日常习惯一致）。
+  function dateReference() {
+    const today = localDate(now());
+    const relative = [0, 1, 2, 3].map((offset) => {
+      const date = addDays(today, offset);
+      return `${RELATIVE[offset]} ${date}（${weekdayName(date)}）`;
+    });
+    const monday = addDays(today, ((8 - dayOfWeek(today)) % 7 || 7) - 7);
+    const week = (prefix: string, start: number) =>
+      SHORT_WEEKDAYS.map((name, index) => {
+        const date = addDays(monday, start + index);
+        return `${prefix}${name} ${date}${date === today ? "（今天）" : ""}`;
+      }).join("｜");
+    return [`- ${relative.join("、")}`, `- 本周：${week("", 0)}`, `- 下周：${week("下", 7)}`].join(
+      "\n",
+    );
+  }
+
   function formatTaskList() {
-    const list = tasks.list();
+    const list = numbered(tasks.list());
     if (list.length === 0) return "（清单为空）";
     return list
-      .map((task, index) => `${index + 1}. [${task.done ? "已完成" : "未完成"}] ${task.title}`)
+      .map((task) => {
+        const state = task.done ? "已完成" : "未完成";
+        const due = task.dueDate
+          ? `，截止 ${task.dueDate}${task.dueState ? `（${task.dueState}）` : ""}`
+          : "";
+        return `${task.number}. [${state}] ${task.title}${due}`;
+      })
       .join("\n");
   }
 }
@@ -303,12 +361,52 @@ function committed(receipts: string[]) {
 }
 
 function receiptForUpdate(
-  oldTitle: string,
-  changes: { title?: string; done?: boolean },
-  newTitle: string,
+  target: StoredTask,
+  args: { title?: string; done?: boolean; dueDate?: string; clearDueDate?: boolean },
+  updated: StoredTask,
 ) {
   const parts: string[] = [];
-  if (changes.done !== undefined) parts.push(changes.done ? "标记为已完成" : "恢复为未完成");
-  if (changes.title !== undefined) parts.push(`改名为「${newTitle}」`);
-  return `已将「${oldTitle}」${parts.join("，")}`;
+  if (args.done !== undefined) parts.push(args.done ? "标记为已完成" : "恢复为未完成");
+  if (args.title !== undefined) parts.push(`改名为「${updated.title}」`);
+  if (args.clearDueDate) parts.push("清除了截止日期");
+  else if (args.dueDate !== undefined) parts.push(`截止日期改为 ${args.dueDate}`);
+  return `已将「${target.title}」${parts.join("，")}`;
+}
+
+// —— 日期辅助：全部按北京时间自然日计算，模型不参与算术 ——
+
+function localDate(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  return parts;
+}
+
+function addDays(date: string, days: number) {
+  const next = new Date(date + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + days);
+  return next.toISOString().slice(0, 10);
+}
+
+function dayOfWeek(date: string) {
+  return new Date(date + "T00:00:00Z").getUTCDay();
+}
+
+function weekdayName(date: string) {
+  return ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"][dayOfWeek(date)];
+}
+
+/** 到期状态由服务端按「今天」算好：模型只引用结果，不做日期减法。 */
+function dueState(dueDate: string, today: string) {
+  const days = Math.round(
+    (Date.parse(dueDate + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86_400_000,
+  );
+  if (days < 0) return `已逾期 ${-days} 天`;
+  if (days === 0) return "今天到期";
+  if (days === 1) return "明天到期";
+  if (days <= 7) return `${days} 天后到期`;
+  return "";
 }

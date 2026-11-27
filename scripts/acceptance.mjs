@@ -8,11 +8,19 @@ let failed = 0;
 let passed = 0;
 
 /**
- * @typedef {{ title: string, done?: boolean }} SeedTask
+ * @typedef {{ title: string, done?: boolean, dueDate?: string }} SeedTask
  * @typedef {Record<string, unknown>[]} TaskList
  * @typedef {{ snapshots: TaskList[], replies: string[], tasks: TaskList }} EvalContext
  * @typedef {{ name: string, seed?: SeedTask[], turns: string[], verify(ctx: EvalContext): string[] }} Scenario
  */
+
+// 日期对照换算用：与系统提示同一套算法按本地自然日推算。
+function dateOffset(days) {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000);
+  local.setDate(local.getDate() + days);
+  return local.toISOString().slice(0, 10);
+}
 
 /** @type {Scenario[]} */
 const scenarios = [
@@ -80,20 +88,19 @@ const scenarios = [
     verify({ snapshots, replies }) {
       const issues = [];
       const answer = replies[0] ?? "";
-      const pendingUntouched = snapshots[0]?.every(
-        (task) => task.title !== "买牛奶" || task.done === true,
-      );
-      if (pendingUntouched) {
-        // 模型应选择待办的那条（已完成的那条无需操作）或先列候选请用户选。
-        if (!/哪条|哪一条|哪条任务|两条|1|2|确认/.test(answer)) {
-          issues.push("同名任务并列时应请用户确认，回复里应出现选项或询问");
+      const milk = (snapshots[0] ?? []).filter((task) => task.title === "买牛奶");
+      const pending = milk.filter((task) => task.done === false);
+      if (milk.length !== 2) {
+        issues.push("不应删除任务");
+      } else if (pending.length === 1) {
+        // 清单没动：应列候选请用户指明哪一条，不能沉默或答非所问。
+        if (!/哪|第.?[条个]|两条|确认|[12]/.test(answer)) {
+          issues.push("同名任务并列且未操作时，回复应请用户指明哪一条");
         }
-        if (
-          snapshots[0]?.filter((task) => task.title === "买牛奶" && task.done === false).length !==
-          1
-        ) {
-          issues.push("待办的那条「买牛奶」不应被误标完成");
-        }
+      } else if (pending.length === 0) {
+        // 直接把待办的那条标成完成：正确行为（已完成的那条无需操作）。
+      } else {
+        issues.push("待办任务数异常");
       }
       return issues;
     },
@@ -175,6 +182,52 @@ const scenarios = [
       return issues;
     },
   },
+  {
+    name: "日期：明天交报告换算成具体日期",
+    turns: ["帮我记一下明天交报告"],
+    verify({ snapshots }) {
+      const issues = [];
+      const dueDate = snapshots[0]?.[0]?.dueDate;
+      const tomorrow = dateOffset(1);
+      if (dueDate !== tomorrow) issues.push(`「明天」应换算为 ${tomorrow}，实际 ${dueDate}`);
+      return issues;
+    },
+  },
+  {
+    name: "日期：今天有哪些任务到期",
+    seed: [
+      { title: "还书", dueDate: "2020-01-01" },
+      { title: "交报告", dueDate: dateOffset(0) },
+      { title: "开会", dueDate: dateOffset(3) },
+    ],
+    turns: ["今天有哪些任务到期？"],
+    verify({ replies, snapshots }) {
+      const issues = [];
+      const answer = replies[0] ?? "";
+      if (!answer.includes("交报告")) issues.push("应列出今天到期的「交报告」");
+      if (!answer.includes("还书")) issues.push("应提醒已逾期的「还书」");
+      // 「开会」可以顺带提及，但不得被说成今天到期。
+      const meetingLine = answer.split("\n").find((line) => line.includes("开会"));
+      if (meetingLine && /今天到期|今日到期/.test(meetingLine)) {
+        issues.push("3 天后才到期的「开会」不应被列为今天到期");
+      }
+      if (snapshots[0]?.length !== 3) issues.push("查询不应改动任务");
+      return issues;
+    },
+  },
+  {
+    name: "日期：改期与清除",
+    seed: [{ title: "交报告", dueDate: dateOffset(0) }],
+    turns: ["交报告推迟到后天", "交报告不限时间了"],
+    verify({ snapshots }) {
+      const issues = [];
+      const dayAfterTomorrow = dateOffset(2);
+      if (snapshots[0]?.[0]?.dueDate !== dayAfterTomorrow)
+        issues.push(`改期后截止日期应为 ${dayAfterTomorrow}，实际 ${snapshots[0]?.[0]?.dueDate}`);
+      if ("dueDate" in (snapshots[1]?.[0] ?? {})) issues.push("清除后不应再有截止日期");
+      return issues;
+    },
+  },
 ];
 
 async function api(path, init) {
@@ -197,7 +250,10 @@ async function reset(/** @type {SeedTask[]} */ seed = []) {
   for (const task of existing) await plain("DELETE", `/api/tasks/${task.id}`);
   const created = [];
   for (const item of seed) {
-    const task = await plain("POST", "/api/tasks", { title: item.title });
+    const task = await plain("POST", "/api/tasks", {
+      title: item.title,
+      ...(item.dueDate ? { dueDate: item.dueDate } : {}),
+    });
     if (item.done) await plain("PATCH", `/api/tasks/${task.id}`, { done: true });
     created.push({ ...task, done: item.done ?? false });
   }

@@ -60,7 +60,15 @@ function createScriptedClient(script: ScriptedReply[]) {
 function toolResults(request: { messages: Array<Record<string, unknown>> }) {
   return request.messages
     .filter((message) => message.role === "tool")
-    .map((message) => JSON.parse(String(message.content)));
+    .map((message) => JSON.parse(String(message.content)) as Record<string, any>);
+}
+
+/** deepEqual 时忽略工具结果里服务端计算的到期状态标注。 */
+function withoutDueState(task: Record<string, any>) {
+  const { dueDate, dueState, ...rest } = task;
+  void dueDate;
+  void dueState;
+  return rest;
 }
 
 async function createStore(t: TestContext, titles: string[] = []) {
@@ -302,4 +310,89 @@ test("过长的对话历史会被截断到上限", async (t) => {
   }));
   await createAgent({ tasks, client, now })(history);
   assert.equal(requests[0].messages.length, 41); // 40 条历史 + 1 条系统提示
+});
+
+test("系统提示包含日期对照表，相对日期可查表换算", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([{ content: "好的。" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "你好" }]);
+  const system = String(requests[0].messages[0]?.content);
+  assert.match(system, /日期对照表/);
+  // NOW 是 2026-11-26（星期四）：今天、明天、本周、下周都应在表里。
+  assert.match(system, /今天 2026-11-26（星期四）/);
+  assert.match(system, /明天 2026-11-27/);
+  assert.match(system, /本周：周一 2026-11-23｜/);
+  assert.match(system, /下周：下周一 2026-11-30/);
+});
+
+test("创建带截止日期的任务，到期状态由服务端计算", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([
+    {
+      toolCalls: [
+        { id: "call-1", name: "create_task", args: { title: "交报告", dueDate: "2026-11-28" } },
+      ],
+    },
+    { content: "已记下。" },
+  ]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "后天交报告" }]);
+  const [stored] = tasks.list();
+  assert.equal(stored?.dueDate, "2026-11-28");
+  const [result] = toolResults(requests[1]);
+  assert.equal(result.created.dueDate, "2026-11-28");
+  assert.match(result.created.dueState, /2 天后到期/);
+  // 工具结果回传的清单带日期字段；deepEqual 时忽略服务端计算的到期标注。
+  assert.deepEqual(result.tasks.map(withoutDueState), [
+    { number: 1, title: "交报告", done: false },
+  ]);
+  assert.match(String(tasks.list()[0]?.dueDate), /2026-11-28/);
+});
+
+test("清单里的到期标注随当前日期计算", async (t) => {
+  const tasks = await createStore(t, []);
+  tasks.create("逾期任务", { dueDate: "2026-11-20" });
+  tasks.create("今天任务", { dueDate: "2026-11-26" });
+  const { client, requests } = createScriptedClient([{ content: "好的。" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "你好" }]);
+  const system = String(requests[0].messages[0]?.content);
+  assert.match(system, /逾期任务，截止 2026-11-20（已逾期 6 天）/);
+  assert.match(system, /今天任务，截止 2026-11-26（今天到期）/);
+});
+
+test("按序号清除截止日期", async (t) => {
+  const tasks = await createStore(t, []);
+  tasks.create("交报告", { dueDate: "2026-11-28" });
+  const { client, requests } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, clearDueDate: true } }] },
+    { content: "已清除截止日期。" },
+  ]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "交报告不限时间了" }]);
+  const [stored] = tasks.list();
+  assert.equal(stored?.dueDate, undefined);
+  const [result] = toolResults(requests[1]);
+  assert.equal(result.updated.dueDate, undefined);
+  assert.deepEqual(result.tasks.map(withoutDueState), [
+    { number: 1, title: "交报告", done: false },
+  ]);
+});
+
+test("非法日期参数被拒绝并回喂给模型", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([
+    {
+      toolCalls: [
+        { id: "call-1", name: "create_task", args: { title: "交报告", dueDate: "2026-02-30" } },
+      ],
+    },
+    {
+      toolCalls: [
+        { id: "call-2", name: "create_task", args: { title: "交报告", dueDate: "2026-11-27" } },
+      ],
+    },
+    { content: "已记下。" },
+  ]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "记一下交报告" }]);
+  assert.equal(tasks.list()[0]?.dueDate, "2026-11-27");
+  const [first] = toolResults(requests[1]);
+  assert.match(String(first.error), /真实存在/);
 });
