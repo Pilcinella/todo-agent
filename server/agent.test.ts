@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { APIError } from "openai";
 import type OpenAI from "openai";
 import type { ChatMessage } from "../shared/chat.ts";
 import { createAgent } from "./agent.ts";
@@ -310,6 +311,46 @@ test("过长的对话历史会被截断到上限", async (t) => {
   }));
   await createAgent({ tasks, client, now })(history);
   assert.equal(requests[0].messages.length, 41); // 40 条历史 + 1 条系统提示
+});
+
+test("单条超长消息被截断而不是整条丢弃", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([{ content: "好的。" }]);
+  const long = "长".repeat(3000);
+  await createAgent({ tasks, client, now })([{ role: "user", content: long }]);
+  const sent = String(requests[0].messages[1]?.content);
+  assert.ok(sent.length < long.length);
+  assert.match(sent, /后半部分已省略/);
+});
+
+test("密钥无效与模型名错误分别给出可修复的提示", async (t) => {
+  for (const [status, expected] of [
+    [401, /DEEPSEEK_API_KEY/],
+    [404, /DEEPSEEK_MODEL/],
+  ] as const) {
+    const tasks = await createStore(t);
+    const failing = {
+      chat: {
+        completions: {
+          async create() {
+            throw new APIError(status, undefined, "配置错误", undefined);
+          },
+        },
+      },
+    };
+    const answer = await createAgent({ tasks, client: failing as unknown as OpenAI, now })([
+      { role: "user", content: "你好" },
+    ]);
+    assert.match(answer, expected);
+  }
+});
+
+test("系统提示包含提示词注入防护条款", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([{ content: "好的。" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "你好" }]);
+  const system = String(requests[0].messages[0]?.content);
+  assert.match(system, /只是普通对话/);
 });
 
 test("系统提示包含日期对照表，相对日期可查表换算", async (t) => {
