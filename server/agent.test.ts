@@ -831,3 +831,486 @@ test("勾选确认：候选里可以包含新建操作", async (t) => {
     ["热牛奶:轻:小"],
   );
 });
+
+test("子任务：给已完成的父任务新增子任务时自动恢复待办并并入", async (t) => {
+  const tasks = await createStore(t);
+  const parent = tasks.create("准备搬家");
+  tasks.create("整理旧物", { parentId: parent.id });
+  tasks.update(parent.id, { done: true }); // 手动勾选父任务，旧子任务一并完成
+  const { client, requests } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "create_task",
+          args: { title: "联系搬家公司", impact: "重", effort: "小", parentNumber: 1 },
+        },
+      ],
+    },
+    { finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "再记一条联系搬家公司，算在准备搬家下面" },
+  ]);
+  const [result] = toolResults(requests[1]);
+  assert.equal(result.created.parentNumber, 1);
+  assert.equal(result.created.parentTitle, "准备搬家");
+  assert.equal(result.tasks[0].subtaskCount, 2);
+  assert.equal(result.tasks[0].subtasksDone, 1);
+
+  const list = tasks.list();
+  assert.equal(list[0]?.done, false); // 父任务恢复为待办
+  assert.equal(list[1]?.done, true); // 旧子任务保持完成
+  assert.equal(list[2]?.parentId, parent.id); // 新子任务并入原父任务
+  assert.equal(list[2]?.done, false);
+  assert.match(answer.content, /作为「准备搬家」的子任务/);
+  assert.match(answer.content, /父任务已恢复为待办/);
+  assert.match(answer.content, /输出上限/);
+});
+
+test("子任务：修改任务可以挂靠和移出父任务", async (t) => {
+  const tasks = await createStore(t, ["准备搬家", "联系搬家公司"]);
+  const { client, requests } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 2, parentNumber: 1 } }] },
+    {
+      toolCalls: [{ id: "call-2", name: "update_task", args: { number: 2, clearParent: true } }],
+    },
+    { content: "已调整。" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "把联系搬家公司挂到准备搬家下面，再移出来" },
+  ]);
+  const firstResult = toolResults(requests[1])[0];
+  assert.equal(firstResult.updated.parentNumber, 1);
+  const secondResult = toolResults(requests[2])[1];
+  assert.equal(secondResult.updated.parentNumber, undefined);
+  assert.equal(tasks.list()[1]?.parentId, undefined);
+  assert.equal(answer.content, "已调整。");
+});
+
+test("子任务：非法的父任务引用回喂错误且不改动清单", async (t) => {
+  const tasks = await createStore(t, []);
+  const parent = tasks.create("准备搬家");
+  tasks.create("联系搬家公司", { parentId: parent.id });
+  const { client, requests } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 2, parentNumber: 2 } }] },
+    {
+      toolCalls: [
+        {
+          id: "call-2",
+          name: "create_task",
+          args: { title: "查询电话", impact: "轻", effort: "小", parentNumber: 2 },
+        },
+      ],
+    },
+    { content: "这两步做不了。" },
+  ]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "试试非法的父子操作" }]);
+  const results = toolResults(requests[2]);
+  assert.match(String(results[0]?.error), /自己的子任务/);
+  assert.match(String(results[1]?.error), /一层子任务/);
+  assert.equal(tasks.list().length, 2);
+});
+
+test("子任务：勾选父任务级联子任务，子任务全部完成时父任务自动完成", async (t) => {
+  const tasks = await createStore(t, []);
+  const parent = tasks.create("准备搬家");
+  tasks.create("联系搬家公司", { parentId: parent.id });
+  tasks.create("买纸箱", { parentId: parent.id });
+  const { client } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, done: true } }] },
+    { toolCalls: [{ id: "call-2", name: "update_task", args: { number: 1, done: false } }] },
+    { toolCalls: [{ id: "call-3", name: "update_task", args: { number: 2, done: true } }] },
+    { toolCalls: [{ id: "call-4", name: "update_task", args: { number: 3, done: true } }] },
+    { finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "先全部完成，再全部取消，然后逐条完成子任务" },
+  ]);
+  assert.deepEqual(
+    tasks.list().map((task) => task.done),
+    [true, true, true],
+  );
+  assert.match(answer.content, /并完成了 2 个子任务/);
+  assert.match(answer.content, /父任务也已完成/);
+});
+
+test("子任务：直接删除父任务被拒绝，勾选确认后级联删除", async (t) => {
+  const tasks = await createStore(t, []);
+  const parent = tasks.create("准备搬家");
+  tasks.create("联系搬家公司", { parentId: parent.id });
+  const { client, requests } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "delete_task", args: { number: 1 } }] },
+    {
+      toolCalls: [
+        {
+          id: "call-2",
+          name: "confirm_with_user",
+          args: {
+            prompt: "「准备搬家」下有子任务，确定一起删除吗？",
+            actions: [{ label: "删除：准备搬家", delete: { number: 1 } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "把准备搬家删掉" },
+  ]);
+  const [blocked] = toolResults(requests[1]);
+  assert.match(String(blocked.error), /不能直接删除/);
+  assert.equal(tasks.list().length, 2);
+
+  const actions = answer.confirm?.actions;
+  assert.ok(actions);
+  assert.equal(actions[0]?.label, "删除：准备搬家（同时删除 1 个子任务）");
+  const selected = await createAgent({ tasks, now })(
+    [{ role: "user", content: "已选择：删除：准备搬家" }],
+    actions,
+  );
+  assert.match(selected.content, /已删除「准备搬家」及 1 个子任务/);
+  assert.equal(tasks.list().length, 0);
+});
+
+test("候选确认：新建候选可以并入父任务，勾选后按最新清单执行", async (t) => {
+  const tasks = await createStore(t, ["准备搬家"]);
+  const { client } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "confirm_with_user",
+          args: {
+            prompt: "要把「联系搬家公司」并入「准备搬家」吗？",
+            actions: [
+              {
+                label: "并入：准备搬家",
+                create: { title: "联系搬家公司", impact: "重", effort: "小", parentNumber: 1 },
+              },
+              {
+                label: "作为独立任务记下",
+                create: { title: "联系搬家公司", impact: "重", effort: "小" },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "记一下联系搬家公司" },
+  ]);
+  const actions = answer.confirm?.actions;
+  assert.ok(actions);
+  assert.equal(actions[0]?.fields?.parentId, tasks.list()[0]?.id);
+  assert.equal(actions[1]?.fields?.parentId, undefined);
+
+  const selected = await createAgent({ tasks, now })(
+    [{ role: "user", content: "已选择：并入：准备搬家" }],
+    [actions[0]],
+  );
+  assert.match(selected.content, /作为「准备搬家」的子任务/);
+  assert.equal(tasks.list()[1]?.parentId, tasks.list()[0]?.id);
+});
+
+test("候选确认：修改候选可以把任务并入父任务", async (t) => {
+  const tasks = await createStore(t, ["准备搬家", "联系搬家公司"]);
+  const { client } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "confirm_with_user",
+          args: {
+            prompt: "要把「联系搬家公司」并入「准备搬家」吗？",
+            actions: [{ label: "并入：准备搬家", update: { number: 2, parentNumber: 1 } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "把联系搬家公司归到准备搬家下面" },
+  ]);
+  const actions = answer.confirm?.actions;
+  assert.ok(actions);
+  assert.equal(actions[0]?.fields?.parentId, tasks.list()[0]?.id);
+
+  const selected = await createAgent({ tasks, now })(
+    [{ role: "user", content: "已选择：并入：准备搬家" }],
+    actions,
+  );
+  assert.match(selected.content, /移入「准备搬家」的子任务/);
+  assert.equal(tasks.list()[1]?.parentId, tasks.list()[0]?.id);
+});
+
+test("候选确认：删除父任务的 label 补上子任务数量后仍不超过 200 字符", async (t) => {
+  const tasks = await createStore(t);
+  const parent = tasks.create("准备搬家");
+  tasks.create("联系搬家公司", { parentId: parent.id });
+  const longLabel = "删".repeat(200);
+  const { client } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "confirm_with_user",
+          args: {
+            prompt: "确认删除吗？",
+            actions: [{ label: longLabel, delete: { number: 1 } }],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "把准备搬家删掉" },
+  ]);
+  const label = answer.confirm?.actions[0]?.label ?? "";
+  assert.ok(label.endsWith("（同时删除 1 个子任务）"));
+  assert.ok(label.length <= 200);
+});
+
+test("勾选确认：父任务在确认前被删除时如实报告", async (t) => {
+  const tasks = await createStore(t, ["准备搬家"]);
+  const { client } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "confirm_with_user",
+          args: {
+            prompt: "要把「联系搬家公司」并入「准备搬家」吗？",
+            actions: [
+              {
+                label: "并入：准备搬家",
+                create: { title: "联系搬家公司", impact: "重", effort: "小", parentNumber: 1 },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "记一下联系搬家公司" },
+  ]);
+  const actions = answer.confirm?.actions;
+  assert.ok(actions);
+  tasks.remove(tasks.list()[0]!.id);
+
+  const selected = await createAgent({ tasks, now })(
+    [{ role: "user", content: "已选择：并入：准备搬家" }],
+    actions,
+  );
+  assert.match(selected.content, /父任务已经不存在了/);
+  assert.equal(tasks.list().length, 0);
+});
+
+test("系统提示与清单包含子任务规则和父子标注", async (t) => {
+  const tasks = await createStore(t);
+  const parent = tasks.create("准备搬家");
+  tasks.create("联系搬家公司", { parentId: parent.id });
+  const { client, requests } = createScriptedClient([{ content: "好的" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "看看清单" }]);
+  const system = String(requests[0]?.messages[0]?.content);
+  assert.match(system, /一层子任务/);
+  assert.match(system, /parentNumber/);
+  assert.match(system, /子任务 0\/1/);
+  assert.match(system, /属于 1\. 准备搬家/);
+  assert.match(system, /删除带子任务的父任务必须调用 confirm_with_user/);
+  assert.match(system, /父任务是否已完成不影响是否并入/);
+  assert.match(system, /系统会自动把它恢复为待办/);
+  assert.doesNotMatch(system, /自动并入时只考虑未完成的父任务/);
+});
+
+test("重复任务：系统提示包含规则，清单标注重复频率并隐藏归档任务", async (t) => {
+  const tasks = await createStore(t);
+  tasks.create("喝水", { dueDate: "2026-11-27", repeat: "每天" });
+  const archived = tasks.create("归档专属任务");
+  tasks.update(archived.id, { done: true });
+  tasks.archive(archived.id);
+
+  const { client, requests } = createScriptedClient([{ content: "好的" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "看看清单" }]);
+  const system = String(requests[0]?.messages[0]?.content);
+  assert.match(system, /重复每天/);
+  assert.match(system, /必须同时有 dueDate/);
+  assert.match(system, /归档只能在右侧任务看板操作/);
+  assert.match(system, /喝水/);
+  assert.doesNotMatch(system, /归档专属任务/);
+});
+
+test("重复任务：create_task 写入 repeat，收据说明重复频率", async (t) => {
+  const tasks = await createStore(t);
+  const { client, requests } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "create_task",
+          args: {
+            title: "喝水",
+            dueDate: "2026-11-27",
+            repeat: "每天",
+            impact: "轻",
+            effort: "小",
+          },
+        },
+      ],
+    },
+    { finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "从明天开始每天喝水" },
+  ]);
+  const [result] = toolResults(requests[1]);
+  assert.equal(result.created.repeat, "每天");
+  assert.equal(tasks.list()[0]?.repeat, "每天");
+  assert.match(answer.content, /每天重复/);
+});
+
+test("重复任务：完成时生成下一次，重复完成不重复生成", async (t) => {
+  const tasks = await createStore(t);
+  tasks.create("喝水", {
+    dueDate: "2026-11-27",
+    repeat: "每天",
+    impact: "轻",
+    effort: "小",
+  });
+  const { client } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, done: true } }] },
+    { finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "喝水完成了" },
+  ]);
+  assert.equal(tasks.list().length, 2);
+  assert.equal(tasks.list()[1]?.dueDate, "2026-11-28");
+  assert.match(answer.content, /下一次重复任务已生成，截止 2026-11-28/);
+
+  const second = createScriptedClient([
+    { toolCalls: [{ id: "call-2", name: "update_task", args: { number: 1, done: true } }] },
+    { finishReason: "length" },
+  ]);
+  const secondAnswer = await createAgent({ tasks, client: second.client, now })([
+    { role: "user", content: "再标记一次" },
+  ]);
+  assert.equal(tasks.list().length, 2);
+  assert.match(secondAnswer.content, /下一次重复任务在 2026-11-28 到期/);
+});
+
+test("重复任务：缺少截止日期或挂到父任务下时报错", async (t) => {
+  const tasks = await createStore(t, ["项目"]);
+  const { client, requests } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "create_task",
+          args: { title: "喝水", repeat: "每天", impact: "轻", effort: "小" },
+        },
+      ],
+    },
+    {
+      toolCalls: [
+        {
+          id: "call-2",
+          name: "create_task",
+          args: {
+            title: "子任务",
+            dueDate: "2026-11-27",
+            repeat: "每天",
+            parentNumber: 1,
+            impact: "轻",
+            effort: "小",
+          },
+        },
+      ],
+    },
+    { content: "做不了。" },
+  ]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "试试重复任务" }]);
+  const results = toolResults(requests[2]);
+  assert.match(String(results[0]?.error), /必须有截止日期/);
+  assert.match(String(results[1]?.error), /独立的顶级任务/);
+  assert.equal(tasks.list().length, 1);
+});
+
+test("重复任务：clearRepeat 取消重复，摘要不再包含 repeat", async (t) => {
+  const tasks = await createStore(t);
+  tasks.create("喝水", { dueDate: "2026-11-27", repeat: "每天" });
+  const { client, requests } = createScriptedClient([
+    { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, clearRepeat: true } }] },
+    { finishReason: "length" },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "取消喝水重复" },
+  ]);
+  const [result] = toolResults(requests[1]);
+  assert.equal(result.updated.repeat, undefined);
+  assert.equal(tasks.list()[0]?.repeat, undefined);
+  assert.match(answer.content, /取消了重复/);
+});
+
+test("候选确认：新建候选携带 repeat，勾选后创建重复任务", async (t) => {
+  const tasks = await createStore(t);
+  const { client } = createScriptedClient([
+    {
+      toolCalls: [
+        {
+          id: "call-1",
+          name: "confirm_with_user",
+          args: {
+            prompt: "要创建每天重复的喝水任务吗？",
+            actions: [
+              {
+                label: "新建：每天喝水",
+                create: {
+                  title: "喝水",
+                  dueDate: "2026-11-27",
+                  repeat: "每天",
+                  impact: "轻",
+                  effort: "小",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+  const answer = await createAgent({ tasks, client, now })([
+    { role: "user", content: "记一下每天喝水" },
+  ]);
+  const actions = answer.confirm?.actions;
+  assert.ok(actions);
+  assert.equal(actions[0]?.fields?.repeat, "每天");
+
+  const selected = await createAgent({ tasks, now })(
+    [{ role: "user", content: "已选择：新建" }],
+    actions,
+  );
+  assert.match(selected.content, /每天重复/);
+  assert.equal(tasks.list()[0]?.repeat, "每天");
+});
+
+test("归档任务不会出现在智能体清单里，过期选择会提示恢复", async (t) => {
+  const tasks = await createStore(t, ["活跃任务"]);
+  const archived = tasks.create("归档专属任务");
+  tasks.update(archived.id, { done: true });
+  tasks.archive(archived.id);
+
+  const { client, requests } = createScriptedClient([{ content: "好的" }]);
+  await createAgent({ tasks, client, now })([{ role: "user", content: "看看清单" }]);
+  const system = String(requests[0]?.messages[0]?.content);
+  assert.match(system, /活跃任务/);
+  assert.doesNotMatch(system, /归档专属任务/);
+
+  const answer = await createAgent({ tasks, now })(
+    [{ role: "user", content: "删除旧的" }],
+    [{ label: "删除：归档专属任务", op: "delete", taskId: archived.id }],
+  );
+  assert.match(answer.content, /已归档/);
+  assert.equal(tasks.list({ includeArchived: true }).length, 2);
+});

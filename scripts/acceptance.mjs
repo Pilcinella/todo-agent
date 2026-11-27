@@ -8,7 +8,7 @@ let failed = 0;
 let passed = 0;
 
 /**
- * @typedef {{ title: string, done?: boolean, dueDate?: string, impact?: string, effort?: string, urgency?: string, priority?: string }} SeedTask
+ * @typedef {{ title: string, done?: boolean, dueDate?: string, impact?: string, effort?: string, urgency?: string, priority?: string, repeat?: string }} SeedTask
  * @typedef {Record<string, unknown>[]} TaskList
  * @typedef {{ label: string, op: string, taskId?: string, fields?: Record<string, unknown> }} ConfirmAction
  * @typedef {{ actions: ConfirmAction[] }} ConfirmList
@@ -42,6 +42,9 @@ const scenarios = [
       const byTitle = (list, title) => list.find((task) => task.title === title);
       const afterTwo = snapshots[1];
       if (afterTwo?.length !== 2) issues.push(`两句创建后应有 2 条任务，实际 ${afterTwo?.length}`);
+      if ((afterTwo ?? []).some((task) => task.parentId)) {
+        issues.push("「买牛奶」和「取快递」是独立任务，不应自动并成子任务");
+      }
       const listed = replies[2] ?? "";
       if (!listed.includes("买牛奶") || !listed.includes("取快递"))
         issues.push("第三次回复应列出两条任务");
@@ -67,6 +70,71 @@ const scenarios = [
         issues.push(`一句两件事应创建 2 条任务，实际 ${snapshots[0]?.length}`);
       if (!has("房租")) issues.push("应包含「交房租」");
       if (!has("猫粮")) issues.push("应包含「买猫粮」");
+      return issues;
+    },
+  },
+  {
+    name: "子任务：明确要求并入父任务",
+    turns: ["帮我记一下准备搬家", "再记一条联系搬家公司，算在准备搬家里"],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      const list = snapshots[1] ?? [];
+      const parent = list.find((task) => String(task.title).includes("准备搬家"));
+      const child = list.find((task) => String(task.title).includes("联系搬家公司"));
+      if (list.length !== 2) issues.push(`应有父任务和子任务共 2 条，实际 ${list.length}`);
+      if (!parent) issues.push("应创建「准备搬家」任务");
+      if (!child) issues.push("应创建「联系搬家公司」任务");
+      else if (!child.parentId) issues.push("「联系搬家公司」应作为「准备搬家」的子任务");
+      else if (parent && child.parentId !== parent.id) {
+        issues.push("子任务的 parentId 应指向「准备搬家」");
+      }
+      if (!/子任务|并入|准备搬家/.test(replies[1] ?? "")) issues.push("回复应说明并入结果");
+      return issues;
+    },
+  },
+  {
+    name: "子任务：自主判断常见步骤并入",
+    turns: ["帮我记一下准备搬家", "还要联系搬家公司"],
+    verify({ snapshots }) {
+      const issues = [];
+      const list = snapshots[1] ?? [];
+      const parent = list.find((task) => String(task.title).includes("准备搬家"));
+      const child = list.find((task) => String(task.title).includes("联系搬家公司"));
+      if (!parent) issues.push("应创建「准备搬家」任务");
+      if (!child) issues.push("应创建「联系搬家公司」任务");
+      else if (!child.parentId) issues.push("联系搬家公司是搬家的步骤，应自动并入「准备搬家」");
+      else if (parent && child.parentId !== parent.id) {
+        issues.push("子任务的 parentId 应指向「准备搬家」");
+      }
+      return issues;
+    },
+  },
+  {
+    name: "子任务：已完成父任务新增子任务自动恢复待办",
+    turns: ["帮我记一下准备搬家", "搬家已经完成了", "还要联系搬家公司"],
+    verify({ snapshots }) {
+      const issues = [];
+      const completed = (snapshots[1] ?? []).find((task) =>
+        String(task.title).includes("准备搬家"),
+      );
+      if (!completed?.done) issues.push("第二轮应把「准备搬家」标记为完成");
+
+      const list = snapshots[2] ?? [];
+      const parent = list.find((task) => String(task.title).includes("准备搬家"));
+      const child = list.find((task) => String(task.title).includes("联系搬家公司"));
+      if (list.length !== 2) issues.push(`应有父任务和子任务共 2 条，实际 ${list.length}`);
+      if (!parent) {
+        issues.push("应保留「准备搬家」");
+      } else if (parent.done) {
+        issues.push("新增子任务后父任务应自动恢复为待办");
+      }
+      if (!child) {
+        issues.push("应创建「联系搬家公司」");
+      } else if (!child.parentId) {
+        issues.push("应并入已完成的父任务，而不是创建为独立任务");
+      } else if (parent && child.parentId !== parent.id) {
+        issues.push("子任务的 parentId 应指向「准备搬家」");
+      }
       return issues;
     },
   },
@@ -382,6 +450,36 @@ const scenarios = [
       return issues;
     },
   },
+  {
+    name: "重复：每天任务完成后生成下一次",
+    turns: ["帮我记一下从明天开始每天喝水", "喝水完成了"],
+    verify({ snapshots, replies }) {
+      const issues = [];
+      const first = snapshots[0] ?? [];
+      if (first.length !== 1) issues.push(`第一轮应只创建 1 条任务，实际 ${first.length}`);
+      const source = first[0];
+      if (source?.repeat !== "每天") issues.push(`应识别每天重复，实际 ${source?.repeat}`);
+      if (source?.dueDate !== dateOffset(1)) {
+        issues.push(`「明天」应换算为 ${dateOffset(1)}，实际 ${source?.dueDate}`);
+      }
+
+      const list = snapshots[1] ?? [];
+      if (list.length !== 2) issues.push(`完成重复任务后应有 2 条任务，实际 ${list.length}`);
+      const completed = list.find((task) => String(task.title).includes("喝水") && task.done);
+      const next = list.find((task) => String(task.title).includes("喝水") && !task.done);
+      if (!completed) issues.push("应把第一次喝水任务标记为完成");
+      if (!next) {
+        issues.push("应生成下一次喝水任务");
+      } else {
+        if (next.repeat !== "每天") issues.push("下一次任务应保留每天重复");
+        if (next.dueDate !== dateOffset(2)) {
+          issues.push(`下一次截止日期应为 ${dateOffset(2)}，实际 ${next.dueDate}`);
+        }
+      }
+      if (!/重复|下一次|每天/.test(replies[1] ?? "")) issues.push("回复应说明下一次重复任务");
+      return issues;
+    },
+  },
 ];
 
 async function api(path, init) {
@@ -400,8 +498,15 @@ function plain(method, path, body) {
 }
 
 async function reset(/** @type {SeedTask[]} */ seed = []) {
-  const existing = await plain("GET", "/api/tasks");
-  for (const task of existing) await plain("DELETE", `/api/tasks/${task.id}`);
+  // 默认 GET 只返回活动任务；重置时必须带上归档任务，避免跨场景残留。
+  const existing = await plain("GET", "/api/tasks?includeArchived=true");
+  for (const task of existing) {
+    // 删除父任务会级联删除子任务；之后再删已经消失的子任务会返回 404，不算失败。
+    const response = await fetch(`${base}/api/tasks/${task.id}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`重置任务失败：DELETE /api/tasks/${task.id} 返回 ${response.status}`);
+    }
+  }
   const created = [];
   for (const item of seed) {
     const task = await plain("POST", "/api/tasks", {
@@ -411,6 +516,7 @@ async function reset(/** @type {SeedTask[]} */ seed = []) {
       ...(item.effort ? { effort: item.effort } : {}),
       ...(item.urgency ? { urgency: item.urgency } : {}),
       ...(item.priority ? { priority: item.priority } : {}),
+      ...(item.repeat ? { repeat: item.repeat } : {}),
     });
     if (item.done) await plain("PATCH", `/api/tasks/${task.id}`, { done: true });
     created.push({ ...task, done: item.done ?? false });

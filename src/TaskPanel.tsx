@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
-import { deleteTask, fetchTasks, setTaskDone, type Task } from "./task-client.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CalendarModal } from "./CalendarModal.tsx";
+import {
+  archiveCompletedTasks,
+  archiveTask,
+  deleteTask,
+  fetchTasks,
+  setTaskDone,
+  unarchiveTask,
+  type Task,
+} from "./task-client.ts";
+
+type View = "active" | "archived";
+type PriorityFilter = "" | "高" | "中" | "低";
+type DueFilter = "" | "overdue" | "today" | "week" | "none";
 
 // 到期标注按浏览器本地日期计算，与服务端给模型的标注逻辑一致。
 function localToday() {
@@ -40,27 +53,239 @@ function sortPending(tasks: Task[]) {
   });
 }
 
+function matchesFilters(
+  task: Task,
+  keyword: string,
+  priority: PriorityFilter,
+  due: DueFilter,
+  today: string,
+) {
+  const term = keyword.trim().toLocaleLowerCase();
+  if (term && !task.title.toLocaleLowerCase().includes(term)) return false;
+  if (priority && task.priority !== priority) return false;
+  if (!due) return true;
+  if (!task.dueDate) return due === "none";
+  const days = Math.round((Date.parse(task.dueDate) - Date.parse(today)) / 86_400_000);
+  if (due === "overdue") return days < 0;
+  if (due === "today") return days === 0;
+  if (due === "week") return days >= 1 && days <= 7;
+  return false;
+}
+
+interface TaskRowProps {
+  task: Task;
+  subtasks: Task[];
+  /** 父任务的完整子任务进度；筛选只影响展示的 subtasks，不影响进度统计。 */
+  progress?: { done: number; total: number };
+  archivedView?: boolean;
+  onToggle?: (task: Task) => void;
+  onRemove?: (task: Task) => void;
+  onArchive?: (task: Task) => void;
+  onRestore?: (task: Task) => void;
+}
+
+/** 单条任务行；一级子任务直接嵌套在父任务下方，不再递归。 */
+function TaskRow({
+  task,
+  subtasks,
+  progress,
+  archivedView = false,
+  onToggle,
+  onRemove,
+  onArchive,
+  onRestore,
+}: TaskRowProps) {
+  const due = dueLabel(task.dueDate);
+  const doneSubtasks = progress?.done ?? subtasks.filter((child) => child.done).length;
+  const totalSubtasks = progress?.total ?? subtasks.length;
+  // 已完成任务保持简洁（只有重复/子任务进度）；归档视图完整展示元信息。
+  const showTaskMeta = archivedView || !task.done;
+  const hasMeta =
+    (showTaskMeta && Boolean(due || task.priority || task.effort)) ||
+    Boolean(task.repeat) ||
+    totalSubtasks > 0;
+
+  return (
+    <div
+      className={`task-row${task.done ? " done" : ""}${subtasks.length > 0 ? " has-children" : ""}`}
+    >
+      {onToggle && (
+        <button
+          className={`check${task.done ? " checked" : ""}`}
+          aria-label={`${task.done ? "恢复未完成" : "标记完成"}：${task.title}`}
+          onClick={() => onToggle(task)}
+        >
+          {task.done ? "✓" : null}
+        </button>
+      )}
+      <div className="info">
+        <span className="title">{task.title}</span>
+        {hasMeta && (
+          <span className="meta">
+            {showTaskMeta && due && <span className={`due ${due.tone}`}>{due.text}</span>}
+            {showTaskMeta && task.priority && (
+              <span className={`priority p-${task.priority}`}>优先级 {task.priority}</span>
+            )}
+            {showTaskMeta && task.effort && <span className="effort">任务量 {task.effort}</span>}
+            {task.repeat && <span className="repeat-badge">重复 {task.repeat}</span>}
+            {totalSubtasks > 0 && (
+              <span className="subtasks-count">
+                子任务 {doneSubtasks}/{totalSubtasks}
+              </span>
+            )}
+          </span>
+        )}
+        {subtasks.length > 0 && (
+          <ul className="subtasks">
+            {subtasks.map((child) => (
+              <li key={child.id}>
+                <TaskRow
+                  task={child}
+                  subtasks={[]}
+                  archivedView={archivedView}
+                  onToggle={onToggle}
+                  onRemove={onRemove}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {onArchive && (
+        <button
+          className="archive-button"
+          aria-label={`归档：${task.title}`}
+          onClick={() => onArchive(task)}
+        >
+          归档
+        </button>
+      )}
+      {onRestore && (
+        <button
+          className="restore-button"
+          aria-label={`恢复：${task.title}`}
+          onClick={() => onRestore(task)}
+        >
+          恢复
+        </button>
+      )}
+      {onRemove && (
+        <button
+          className="remove"
+          aria-label={`删除：${task.title}`}
+          onClick={() => onRemove(task)}
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface TaskPanelProps {
   /** 每轮对话结束后递增，面板据此重新拉取清单。 */
   refreshToken: number;
 }
 
 export function TaskPanel({ refreshToken }: TaskPanelProps) {
+  const [view, setView] = useState<View>("active");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [error, setError] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("");
+  const [dueFilter, setDueFilter] = useState<DueFilter>("");
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const closeCalendar = useCallback(() => setCalendarOpen(false), []);
+  const requestId = useRef(0);
 
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     try {
-      setTasks(await fetchTasks());
+      const nextTasks = await fetchTasks({ archived: view === "archived" });
+      if (id !== requestId.current) return;
+      setTasks(nextTasks);
       setError("");
     } catch (cause) {
+      if (id !== requestId.current) return;
       setError(cause instanceof Error ? cause.message : "任务列表加载失败。");
     }
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     void load();
   }, [load, refreshToken]);
+
+  const byId = new Map<string, Task>(tasks.map((task): [string, Task] => [task.id, task]));
+  // 父任务缺失或父任务本身也是子任务（异常数据）时按顶级任务展示，避免任务被藏起来。
+  const roots = tasks.filter((task) => {
+    if (!task.parentId) return true;
+    const parent = byId.get(task.parentId);
+    return !parent || Boolean(parent.parentId);
+  });
+  // 只给没有 parentId 的顶级任务嵌套子任务，异常数据不会重复渲染。
+  const subtasksOf = (task: Task) =>
+    task.parentId ? [] : tasks.filter((child) => child.parentId === task.id);
+  const progressOf = (task: Task) => {
+    const children = subtasksOf(task);
+    return { done: children.filter((child) => child.done).length, total: children.length };
+  };
+
+  const today = localToday();
+  const filtersActive = keyword.trim() !== "" || priorityFilter !== "" || dueFilter !== "";
+  const filteredChildren = new Map<string, Task[] | null>();
+  for (const root of roots) {
+    const children = subtasksOf(root);
+    if (!filtersActive || matchesFilters(root, keyword, priorityFilter, dueFilter, today)) {
+      filteredChildren.set(root.id, children);
+      continue;
+    }
+    const matched = children.filter((child) =>
+      matchesFilters(child, keyword, priorityFilter, dueFilter, today),
+    );
+    filteredChildren.set(root.id, matched.length > 0 ? matched : null);
+  }
+
+  const visibleRoots = roots.filter((root) => filteredChildren.get(root.id) !== null);
+  const pendingRoots = sortPending(
+    visibleRoots.filter((task) => {
+      const children = filteredChildren.get(task.id) ?? [];
+      return !task.done || children.some((child) => !child.done);
+    }),
+  );
+  const completedRoots = visibleRoots.filter((task) => {
+    const children = filteredChildren.get(task.id) ?? [];
+    return task.done && !children.some((child) => !child.done);
+  });
+  const archivedRoots = [...visibleRoots].sort((a, b) =>
+    (b.archivedAt ?? "").localeCompare(a.archivedAt ?? ""),
+  );
+  const visibleTaskCount = visibleRoots.reduce(
+    (count, root) => count + 1 + (filteredChildren.get(root.id)?.length ?? 0),
+    0,
+  );
+  const pendingVisibleCount = pendingRoots.reduce(
+    (count, root) => count + 1 + (filteredChildren.get(root.id)?.length ?? 0),
+    0,
+  );
+  const pendingCount = tasks.filter((task) => !task.done).length;
+  const completedCount = tasks.length - pendingCount;
+  const completedFamilyCount = roots.filter(
+    (root) => root.done && !tasks.some((child) => child.parentId === root.id && !child.done),
+  ).length;
+
+  function switchView(next: View) {
+    if (next === view) return;
+    setView(next);
+    setTasks([]);
+    setError("");
+    setCalendarOpen(false);
+  }
+
+  function clearFilters() {
+    setKeyword("");
+    setPriorityFilter("");
+    setDueFilter("");
+  }
 
   async function toggle(task: Task) {
     await setTaskDone(task.id, !task.done).catch((cause) => alert(cause.message));
@@ -68,87 +293,234 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
   }
 
   async function remove(task: Task) {
+    const children = tasks.filter((child) => child.parentId === task.id);
+    if (
+      children.length > 0 &&
+      !window.confirm(`删除「${task.title}」会同时删除 ${children.length} 个子任务，确定吗？`)
+    ) {
+      return;
+    }
     await deleteTask(task.id).catch((cause) => alert(cause.message));
     void load();
   }
 
-  const pending = sortPending(tasks.filter((task) => !task.done));
-  const completed = tasks.filter((task) => task.done);
+  async function archive(task: Task) {
+    const children = tasks.filter((child) => child.parentId === task.id);
+    if (
+      children.length > 0 &&
+      !window.confirm(
+        `归档「${task.title}」会同时归档 ${children.length} 个子任务，可在「归档」视图恢复。确定吗？`,
+      )
+    ) {
+      return;
+    }
+    await archiveTask(task.id).catch((cause) => alert(cause.message));
+    void load();
+  }
+
+  async function restore(task: Task) {
+    await unarchiveTask(task.id).catch((cause) => alert(cause.message));
+    void load();
+  }
+
+  async function archiveAllCompleted() {
+    if (completedFamilyCount === 0) return;
+    if (
+      !window.confirm(`将归档 ${completedFamilyCount} 组已完成任务，可在「归档」视图恢复。确定吗？`)
+    ) {
+      return;
+    }
+    await archiveCompletedTasks().catch((cause) => alert(cause.message));
+    void load();
+  }
 
   return (
     <aside className="panel" aria-label="任务看板">
       <header className="panel-head">
-        <strong>任务清单</strong>
-        <span>
-          {pending.length} 待办 · {completed.length} 已完成
-        </span>
+        <div className="panel-head-row">
+          <strong>{view === "active" ? "任务清单" : "归档"}</strong>
+          <span>
+            {view === "active"
+              ? `${pendingCount} 待办 · ${completedCount} 已完成`
+              : `${tasks.length} 条已归档`}
+          </span>
+        </div>
+        <div className="panel-tabs" role="tablist" aria-label="清单视图">
+          <button
+            role="tab"
+            aria-selected={view === "active"}
+            className={`panel-tab${view === "active" ? " active" : ""}`}
+            onClick={() => switchView("active")}
+          >
+            清单
+          </button>
+          <button
+            role="tab"
+            aria-selected={view === "archived"}
+            className={`panel-tab${view === "archived" ? " active" : ""}`}
+            onClick={() => switchView("archived")}
+          >
+            归档
+          </button>
+        </div>
       </header>
+
+      <div className="panel-tools">
+        <input
+          className="filter-search"
+          type="search"
+          placeholder="搜索任务标题…"
+          aria-label="搜索任务标题"
+          value={keyword}
+          onChange={(event) => setKeyword(event.target.value)}
+        />
+        <div className="filter-row">
+          <select
+            className="filter-select"
+            aria-label="按优先级筛选"
+            value={priorityFilter}
+            onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}
+          >
+            <option value="">全部优先级</option>
+            <option value="高">高</option>
+            <option value="中">中</option>
+            <option value="低">低</option>
+          </select>
+          <select
+            className="filter-select"
+            aria-label="按到期状态筛选"
+            value={dueFilter}
+            onChange={(event) => setDueFilter(event.target.value as DueFilter)}
+          >
+            <option value="">全部到期</option>
+            <option value="overdue">已逾期</option>
+            <option value="today">今天</option>
+            <option value="week">未来 7 天</option>
+            <option value="none">无截止日期</option>
+          </select>
+        </div>
+        <div className="panel-actions">
+          {view === "active" && (
+            <button
+              className="panel-action"
+              aria-expanded={calendarOpen}
+              onClick={() => setCalendarOpen(true)}
+            >
+              日历
+            </button>
+          )}
+          {filtersActive && (
+            <button className="panel-action" onClick={clearFilters}>
+              清除筛选
+            </button>
+          )}
+        </div>
+        <div className="export-links">
+          导出：
+          <a href="/api/export/json" download>
+            JSON
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="/api/export/markdown" download>
+            Markdown
+          </a>
+          <span aria-hidden="true">·</span>
+          <a href="/api/export/ics" download>
+            ICS
+          </a>
+        </div>
+      </div>
+
+      {filtersActive && visibleTaskCount > 0 && (
+        <p className="filter-summary">筛选出 {visibleTaskCount} 条任务</p>
+      )}
       {error && <p className="panel-error">{error}</p>}
       {tasks.length === 0 && !error && (
-        <p className="panel-empty">还没有任务，试着对小明说「帮我记一下买牛奶」。</p>
+        <p className="panel-empty">
+          {view === "active"
+            ? "还没有任务，试着对小明说「帮我记一下买牛奶」。"
+            : "归档里还没有任务。"}
+        </p>
       )}
-      {pending.length > 0 && (
-        <ul className="panel-group">
-          {pending.map((task) => {
-            const due = dueLabel(task.dueDate);
-            return (
+      {!error && tasks.length > 0 && visibleTaskCount === 0 && (
+        <div className="panel-empty">
+          没有符合筛选条件的任务。
+          <button className="filter-clear-inline" onClick={clearFilters}>
+            清除筛选
+          </button>
+        </div>
+      )}
+
+      {view === "active" && pendingRoots.length > 0 && (
+        <section className="panel-section">
+          <div className="section-head">
+            <span>待办</span>
+            <span>{pendingVisibleCount}</span>
+          </div>
+          <ul className="panel-group">
+            {pendingRoots.map((task) => (
               <li key={task.id}>
-                <button
-                  className="check"
-                  aria-label={`标记完成：${task.title}`}
-                  onClick={() => void toggle(task)}
+                <TaskRow
+                  task={task}
+                  subtasks={filteredChildren.get(task.id) ?? []}
+                  progress={progressOf(task)}
+                  onToggle={toggle}
+                  onRemove={remove}
                 />
-                <div className="info">
-                  <span className="title">{task.title}</span>
-                  {(due || task.priority || task.effort) && (
-                    <span className="meta">
-                      {due && <span className={`due ${due.tone}`}>{due.text}</span>}
-                      {task.priority && (
-                        <span className={`priority p-${task.priority}`}>
-                          优先级 {task.priority}
-                        </span>
-                      )}
-                      {task.effort && <span className="effort">任务量 {task.effort}</span>}
-                    </span>
-                  )}
-                </div>
-                <button
-                  className="remove"
-                  aria-label={`删除：${task.title}`}
-                  onClick={() => void remove(task)}
-                >
-                  ✕
-                </button>
               </li>
-            );
-          })}
-        </ul>
+            ))}
+          </ul>
+        </section>
       )}
-      {completed.length > 0 && (
-        <ul className="panel-group done">
-          {completed.map((task) => (
-            <li key={task.id}>
-              <button
-                className="check checked"
-                aria-label={`恢复未完成：${task.title}`}
-                onClick={() => void toggle(task)}
-              >
-                ✓
-              </button>
-              <div className="info">
-                <span className="title">{task.title}</span>
-              </div>
-              <button
-                className="remove"
-                aria-label={`删除：${task.title}`}
-                onClick={() => void remove(task)}
-              >
-                ✕
-              </button>
-            </li>
-          ))}
-        </ul>
+
+      {view === "active" && completedRoots.length > 0 && (
+        <section className="panel-section">
+          <div className="section-head">
+            <span>已完成</span>
+            <button className="archive-all" onClick={() => void archiveAllCompleted()}>
+              归档全部已完成
+            </button>
+          </div>
+          <ul className="panel-group">
+            {completedRoots.map((task) => (
+              <li key={task.id}>
+                <TaskRow
+                  task={task}
+                  subtasks={filteredChildren.get(task.id) ?? []}
+                  progress={progressOf(task)}
+                  onToggle={toggle}
+                  onRemove={remove}
+                  onArchive={archive}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
+
+      {view === "archived" && archivedRoots.length > 0 && (
+        <section className="panel-section">
+          <div className="section-head">
+            <span>已归档</span>
+            <span>{visibleTaskCount}</span>
+          </div>
+          <ul className="panel-group">
+            {archivedRoots.map((task) => (
+              <li key={task.id}>
+                <TaskRow
+                  task={task}
+                  subtasks={filteredChildren.get(task.id) ?? []}
+                  progress={progressOf(task)}
+                  archivedView
+                  onRestore={restore}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {calendarOpen && view === "active" && <CalendarModal tasks={tasks} onClose={closeCalendar} />}
     </aside>
   );
 }

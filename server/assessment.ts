@@ -9,6 +9,8 @@ export const urgencySchema = z.enum(["紧迫", "近期", "不紧迫"]);
 export type Urgency = z.infer<typeof urgencySchema>;
 export const prioritySchema = z.enum(["高", "中", "低"]);
 export type Priority = z.infer<typeof prioritySchema>;
+export const repeatSchema = z.enum(["每天", "每周", "每月"]);
+export type Repeat = z.infer<typeof repeatSchema>;
 
 // 「今天」的判定固定按北京时间，不依赖运行环境的时区。
 export const TIME_ZONE = "Asia/Shanghai";
@@ -63,4 +65,30 @@ export function daysUntil(target: string, today: string): number {
   return Math.round(
     (Date.parse(target + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86_400_000,
   );
+}
+
+/** 日期字符串（YYYY-MM-DD）加减自然日。 */
+export function addDays(date: string, days: number): string {
+  const next = new Date(date + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + days);
+  return next.toISOString().slice(0, 10);
+}
+
+/** 日期字符串加减月份；目标月份没有对应日期时截断到月末（如 1-31 + 1 月 = 2-28/29）。 */
+export function addMonthsClamped(date: string, months: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const offset = month - 1 + months;
+  const targetYear = year + Math.floor(offset / 12);
+  const targetMonth = ((offset % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const paddedMonth = String(targetMonth + 1).padStart(2, "0");
+  const paddedDay = String(Math.min(day, lastDay)).padStart(2, "0");
+  return `${targetYear}-${paddedMonth}-${paddedDay}`;
+}
+
+/** 重复任务的下一次到期日：从当前截止日期顺延一个周期。 */
+export function nextRepeatDate(dueDate: string, repeat: Repeat): string {
+  if (repeat === "每天") return addDays(dueDate, 1);
+  if (repeat === "每周") return addDays(dueDate, 7);
+  return addMonthsClamped(dueDate, 1);
 }

@@ -8,7 +8,17 @@ paths:
   /api/tasks:
     get:
       operationId: listTasks
-      summary: 按创建顺序列出全部任务，包括已完成任务
+      summary: 按创建顺序列出未归档任务，包括已完成任务和子任务
+      description: 返回扁平数组；子任务通过 parentId 指向父任务，仅支持一层子任务。默认隐藏归档任务。
+      parameters:
+        - name: archived
+          in: query
+          schema: { type: boolean }
+          description: 为 true 时只返回已归档任务
+        - name: includeArchived
+          in: query
+          schema: { type: boolean }
+          description: 为 true 时返回全部任务（含归档）；优先于 archived
       responses:
         "200":
           description: 任务列表；空列表为 []
@@ -38,6 +48,11 @@ paths:
                 effort: { $ref: "#/components/schemas/Effort" }
                 urgency: { $ref: "#/components/schemas/Urgency" }
                 priority: { $ref: "#/components/schemas/Priority" }
+                parentId:
+                  type: string
+                  minLength: 1
+                  description: 父任务 ID，可选；父任务必须是顶级任务（仅支持一层子任务）。挂到已完成的父任务下会把它恢复为未完成
+                repeat: { $ref: "#/components/schemas/Repeat" }
       responses:
         "201":
           description: 新建的任务
@@ -53,7 +68,7 @@ paths:
         schema: { type: string }
     patch:
       operationId: updateTask
-      summary: 修改标题、完成状态、截止日期、后果、任务量、紧迫度或优先级
+      summary: 修改标题、完成状态、截止日期、优先级、父任务或重复周期
       requestBody:
         required: true
         content:
@@ -64,15 +79,24 @@ paths:
               additionalProperties: false
               properties:
                 title: { $ref: "#/components/schemas/Title" }
-                done: { type: boolean }
+                done:
+                  type: boolean
+                  description: 完成状态。父子联动：父任务完成时所有子任务一起完成，子任务全部完成时父任务自动完成
                 dueDate:
-                  type: string
+                  type: [string, "null"]
                   format: date
-                  description: 截止日期 YYYY-MM-DD，可选
+                  description: 截止日期 YYYY-MM-DD；传 null 表示清除
                 impact: { $ref: "#/components/schemas/Impact" }
                 effort: { $ref: "#/components/schemas/Effort" }
                 urgency: { $ref: "#/components/schemas/Urgency" }
                 priority: { $ref: "#/components/schemas/Priority" }
+                parentId:
+                  type: [string, "null"]
+                  description: 父任务 ID；传 null 表示移出父任务、恢复为顶级任务。父任务必须是顶级任务（仅支持一层子任务）；挂到已完成的父任务下会把它恢复为未完成
+                repeat:
+                  type: [string, "null"]
+                  enum: [每天, 每周, 每月, null]
+                  description: 重复频率；必须有截止日期，且任务不能有父任务或子任务。传 null 表示取消重复
       responses:
         "200":
           description: 更新后的任务
@@ -81,13 +105,85 @@ paths:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
     delete:
       operationId: deleteTask
-      summary: 删除一条任务
+      summary: 删除一条任务；删除父任务会级联删除其所有子任务
       responses:
         "204":
           description: 删除成功，响应体为空
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/tasks/archive-completed:
+    post:
+      operationId: archiveCompletedTasks
+      summary: 归档全部已完成的顶级任务家庭
+      responses:
+        "200":
+          description: 本次归档的顶级任务组数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [archived]
+                properties:
+                  archived: { type: integer, minimum: 0 }
+  /api/tasks/{id}/archive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: archiveTask
+      summary: 归档一个已完成的顶级任务及其成组子任务
+      responses:
+        "204":
+          description: 归档成功，响应体为空
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/tasks/{id}/unarchive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: unarchiveTask
+      summary: 恢复一个已归档的顶级任务家庭
+      responses:
+        "204":
+          description: 恢复成功，响应体为空
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /api/export/{format}:
+    get:
+      operationId: exportTasks
+      summary: 下载任务导出文件
+      description: JSON 含全部任务（包括归档）；Markdown 按待办/已完成/已归档分栏；ICS 只导出有截止日期的未完成任务。
+      parameters:
+        - name: format
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [json, markdown, ics]
+      responses:
+        "200":
+          description: 附件下载
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Task" }
+            text/markdown:
+              schema: { type: string }
+            text/calendar:
+              schema: { type: string }
 components:
   schemas:
     Title:
@@ -111,13 +207,19 @@ components:
       type: string
       enum: [小, 中, 大]
       description: 任务量。大 = 多步骤/超过 1 小时/外部协调或出行办理；中 = 30-60 分钟单一事项（范围不明确时默认中）；小 = 几分钟的单一原子动作
+    Repeat:
+      type: string
+      enum: [每天, 每周, 每月]
+      description: 重复频率；任务必须有截止日期且是独立顶级任务，完成时按原截止日期顺延生成下一次
     Task:
       type: object
       required: [id, title, done]
       properties:
         id: { type: string, format: uuid }
         title: { $ref: "#/components/schemas/Title" }
-        done: { type: boolean }
+        done:
+          type: boolean
+          description: 完成状态。父子联动：父任务完成时所有子任务一起完成，子任务全部完成时父任务自动完成
         dueDate:
           type: string
           format: date
@@ -126,6 +228,15 @@ components:
         effort: { $ref: "#/components/schemas/Effort" }
         urgency: { $ref: "#/components/schemas/Urgency" }
         priority: { $ref: "#/components/schemas/Priority" }
+        parentId:
+          type: string
+          minLength: 1
+          description: 父任务 ID，可选；仅支持一层子任务，父任务自身不能有父任务
+        repeat: { $ref: "#/components/schemas/Repeat" }
+        archivedAt:
+          type: string
+          format: date-time
+          description: 归档时间；存在表示任务已归档，默认列表和智能体都看不到
     Error:
       type: object
       required: [error]
@@ -139,6 +250,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     NotFound:
       description: 任务不存在
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: 任务状态冲突（已归档、重复归档等）
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

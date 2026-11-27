@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
 import { chatRequestSchema, type ChatMessage, type ConfirmAction } from "../shared/chat.ts";
 import type { AgentReply } from "./agent.ts";
+import { exportRouter } from "./export.ts";
 import type { TaskStore } from "./task-store.ts";
 import { taskRouter } from "./tasks.ts";
 
@@ -30,6 +31,7 @@ export function createApp({ reply, tasks, now }: AppDependencies) {
   });
 
   app.use("/api/tasks", taskRouter(tasks, now));
+  app.use("/api/export", exportRouter(tasks, now));
   app.use("/api", (_req, res) => res.status(404).json({ error: "接口不存在。" }));
   app.use(handleApiError);
 

@@ -27,6 +27,11 @@ export const confirmActionSchema = z.strictObject({
       clearPriority: z.boolean().optional(),
       effort: z.enum(["小", "中", "大"]).optional(),
       clearEffort: z.boolean().optional(),
+      // create 候选用 parentId 指向已解析的父任务；update 候选也用它挂靠，clearParent 表示移出。
+      parentId: z.string().min(1).optional(),
+      clearParent: z.boolean().optional(),
+      repeat: z.enum(["每天", "每周", "每月"]).optional(),
+      clearRepeat: z.boolean().optional(),
     })
     .optional(),
 });
