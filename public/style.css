@@ -22,7 +22,6 @@ button {
   cursor: pointer;
 }
 button:focus-visible,
-textarea:focus-visible,
 input:focus-visible,
 select:focus-visible {
   outline: 2px solid #1643e7;
@@ -33,7 +32,7 @@ select:focus-visible {
   flex-direction: column;
   height: 100dvh;
 }
-header {
+.app > header {
   min-height: 66px;
   padding: 0 clamp(16px, 4vw, 56px);
   display: flex;
@@ -42,15 +41,15 @@ header {
   background: white;
   border-bottom: 1px solid #e3e6ed;
 }
-header img {
+.app > header img {
   width: 32px;
   border-radius: 9px;
 }
-header strong {
+.app > header strong {
   font-size: 19px;
   letter-spacing: -0.045em;
 }
-header span {
+.app > header span {
   border-left: 1px solid #d6dae3;
   margin-left: 6px;
   padding-left: 16px;
@@ -246,6 +245,7 @@ form:focus-within {
 }
 textarea {
   border: 0;
+  outline: none;
   resize: none;
   background: transparent;
   flex: 1;
@@ -282,10 +282,19 @@ textarea {
 .panel {
   width: 320px;
   flex: none;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 18px 20px 24px;
   background: white;
   border-left: 1px solid #e3e6ed;
+}
+.panel-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-gutter: stable;
 }
 .panel-head {
   display: flex;
@@ -295,9 +304,9 @@ textarea {
 }
 .panel-head-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 .panel-head strong {
   font-size: 15px;
@@ -348,6 +357,10 @@ textarea {
 .filter-search::placeholder {
   color: #98a2b5;
 }
+.filter-search:focus-visible {
+  outline: none;
+  border-color: #526ed8;
+}
 .filter-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -374,15 +387,55 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   color: #77839a;
   font-size: 12px;
 }
-.export-links a {
+.export-label {
+  color: #77839a;
+}
+.export-button {
+  padding: 3px 7px;
+  border: 1px solid #dfe3ec;
+  border-radius: 6px;
+  background: white;
   color: #3452b3;
+  font-size: 12px;
   text-decoration: none;
 }
-.export-links a:hover {
-  text-decoration: underline;
+.export-button:hover {
+  background: #f3f5fb;
+}
+.panel-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #e8ebf2;
+}
+.panel-footer .export-links {
+  flex: 1;
+}
+.calendar-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #dfe3ec;
+  border-radius: 9px;
+  background: white;
+  color: #52607a;
+}
+.calendar-button:hover {
+  background: #f3f5fb;
+}
+.calendar-button svg {
+  display: block;
 }
 .filter-summary {
   margin: 0 0 8px;
@@ -737,6 +790,10 @@ textarea {
 .calendar-task.done .calendar-task-title {
   color: #8a93a6;
   text-decoration: line-through;
+}
+.calendar-task.virtual {
+  border: 1px dashed #d9dfeb;
+  background: #fbfcfe;
 }
 .calendar-task-title {
   font-size: 13px;

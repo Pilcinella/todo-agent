@@ -135,7 +135,7 @@ const tools: ChatCompletionTool[] = [
     function: {
       name: "list_tasks",
       description:
-        "查看用户当前未归档的全部任务，返回每条的序号、标题、完成状态、到期情况、后果、任务量、优先级和重复频率。存在父子关系时会附带父任务序号或子任务完成进度。",
+        "查看用户当前清单中的未归档任务（不含尚未到显示时间的重复任务），返回每条的序号、标题、完成状态、到期情况、后果、任务量、优先级和重复频率。存在父子关系时会附带父任务序号或子任务完成进度。",
       parameters: { type: "object", properties: {}, additionalProperties: false },
     },
   },
@@ -144,7 +144,7 @@ const tools: ChatCompletionTool[] = [
     function: {
       name: "create_task",
       description:
-        "新建一条未完成任务。title 用提炼后的简洁任务名，不要包含「帮我」「记一下」等口语。必须自主判断 impact（后果）和 effort（任务量），判断标准见系统提示，不要问用户。用户提到截止时间时按系统提示里的日期对照表换算成 YYYY-MM-DD 填入 dueDate；时间说法模糊（如「过几天」）时省略并提醒。urgency / priority 仅在用户明确说了急/不急或直接指定优先级时填写，不要填你推断的值：系统会按 impact 和截止日期自动计算优先级。如果新待办明显是清单里某条任务（无论是否已完成）的步骤/组成部分，且只有一个候选父任务，用 parentNumber 并入；父任务已完成会自动恢复为待办。拿不准、只是主题相关或有多个候选时省略。用户说每天/每周/每月重复时用 repeat，并且必须同时有 dueDate；重复任务必须是独立顶级任务，不能有子任务。",
+        "新建一条未完成任务。title 用提炼后的简洁任务名，不要包含「帮我」「记一下」等口语。必须自主判断 impact（后果）和 effort（任务量），判断标准见系统提示，不要问用户。用户提到截止时间时按系统提示里的日期对照表换算成 YYYY-MM-DD 填入 dueDate；时间说法模糊（如「过几天」）时省略并提醒。urgency / priority 仅在用户明确说了急/不急或直接指定优先级时填写，不要填你推断的值：系统会按 impact 和截止日期自动计算优先级。如果新待办明显是清单里某条任务（无论是否已完成）的步骤/组成部分，且只有一个候选父任务，用 parentNumber 并入；父任务已完成会自动恢复为待办。拿不准、只是主题相关或有多个候选时省略。用户说每天/每周/每月重复时用 repeat，并且必须同时有 dueDate；重复任务必须是独立顶级任务，不能有子任务。完成后下一条会在下一个周期开始日（每天任务次日、每周任务下周一、每月任务下月 1 号）才进入清单，在此之前只显示在日历里。",
       parameters: {
         type: "object",
         properties: {
@@ -194,7 +194,7 @@ const tools: ChatCompletionTool[] = [
     function: {
       name: "update_task",
       description:
-        "按清单序号修改一条任务：标记完成或恢复未完成（done）、修改标题（title）、设置或清除截止日期、后果、任务量、紧迫度覆盖、优先级覆盖；用 parentNumber 把任务移到某条顶级任务下面，用 clearParent 把子任务移出、恢复为独立任务；用 repeat 修改重复周期，用 clearRepeat 取消重复。一次可同时修改多项。截止日期变化后优先级由系统自动重算；impact / effort 在任务内容变化导致判断改变时更新。子任务只有一层：已有子任务的任务不能再移到其他任务下面；重复任务必须是独立顶级任务，必须有截止日期，不能有子任务。",
+        "按清单序号修改一条任务：标记完成或恢复未完成（done）、修改标题（title）、设置或清除截止日期、后果、任务量、紧迫度覆盖、优先级覆盖；用 parentNumber 把任务移到某条顶级任务下面，用 clearParent 把子任务移出、恢复为独立任务；用 repeat 修改重复周期，用 clearRepeat 取消重复。一次可同时修改多项。截止日期变化后优先级由系统自动重算；impact / effort 在任务内容变化导致判断改变时更新。子任务只有一层：已有子任务的任务不能再移到其他任务下面；重复任务必须是独立顶级任务，必须有截止日期，不能有子任务。重复任务完成后，下一条在下一个周期开始日才重新进入清单。",
       parameters: {
         type: "object",
         properties: {
@@ -402,6 +402,13 @@ export function createAgent({
   // 延迟创建客户端：缺少 DEEPSEEK_API_KEY 时服务仍能启动，任务 API 照常可用。
   let client: OpenAI | undefined = injected;
 
+  const today = () => localDate(now());
+  // 活动清单只包含已到显示时间的任务；重复任务的下一次在周期开始日前对模型不可见。
+  const activeTasks = () => tasks.list({ today: today() });
+  // 校验、查重、收据需要看到归档和尚未到显示时间的重复任务。
+  const allTasks = () =>
+    tasks.list({ today: today(), includeArchived: true, includeScheduled: true });
+
   return async function reply(
     messages: ChatMessage[],
     selection?: ConfirmAction[],
@@ -480,7 +487,7 @@ export function createAgent({
       }
       conversation.push(message);
       // 同一批工具调用共享开始时的清单快照：序号按模型看到的清单解析，先删后改不会错位。
-      const snapshot = tasks.list();
+      const snapshot = activeTasks();
       let confirmation: { prompt: string; actions: ConfirmAction[] } | undefined;
       for (const call of toolCalls) {
         // 只注册了 function 类型工具；万一模型返回其他类型，走「未知操作」分支回喂错误。
@@ -540,13 +547,13 @@ export function createAgent({
 
     switch (name) {
       case "list_tasks":
-        return { tasks: numbered(tasks.list()) };
+        return { tasks: numbered(activeTasks()) };
 
       case "create_task": {
         const parsed = createTaskArgs.safeParse(args);
         if (!parsed.success) return invalidArgs(parsed.error);
 
-        const all = tasks.list({ includeArchived: true });
+        const all = allTasks();
         let parentId: string | undefined;
         let parentTitle: string | undefined;
         let parentWasDone = false;
@@ -580,7 +587,7 @@ export function createAgent({
           parentId,
           repeat: parsed.data.repeat,
         });
-        const list = tasks.list();
+        const list = activeTasks();
         const assessed = describe(list, created);
         const repeatNote = parsed.data.repeat ? `，${parsed.data.repeat}重复` : "";
         const parentNote = parentTitle
@@ -598,13 +605,13 @@ export function createAgent({
         const target = snapshot[parsed.data.number - 1];
         if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
 
-        const all = tasks.list({ includeArchived: true });
+        const all = allTasks();
         const liveTarget = all.find((task) => task.id === target.id);
         if (!liveTarget) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
         if (liveTarget.archivedAt) {
           return { error: "这条任务已归档，请先在右侧看板的「归档」视图恢复后再操作。" };
         }
-        const before = tasks.list();
+        const before = activeTasks();
 
         const {
           number: _number,
@@ -646,7 +653,7 @@ export function createAgent({
           ? before.find((task) => task.id === liveTarget.parentId)
           : undefined;
         const childrenBefore = before.filter((task) => task.parentId === liveTarget.id);
-        const existingNext = before.find((task) => task.generatedFrom === liveTarget.id);
+        const existingNext = all.find((task) => task.generatedFrom === liveTarget.id);
 
         // clearXxx: true 表示清除对应可选字段，其余字段按值更新；都不填则不改动。
         const changes: TaskChanges = {
@@ -662,9 +669,10 @@ export function createAgent({
 
         const updated = tasks.update(liveTarget.id, changes);
         if (!updated) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
-        const list = tasks.list();
+        const list = activeTasks();
 
         const notes: string[] = [];
+        let nextOccurrence: { title: string; dueDate: string; visibleFrom?: string } | undefined;
         const moved = newParentTitle !== undefined && parentId !== parentBefore?.id;
         if (moved) notes.push(`移入「${newParentTitle}」的子任务`);
         if (clearParent && parentBefore) {
@@ -674,13 +682,23 @@ export function createAgent({
           notes.push(`并${parsed.data.done ? "完成" : "恢复"}了 ${childrenBefore.length} 个子任务`);
         }
         if (parsed.data.done === true && updated.repeat) {
-          const next = list.find((task) => task.generatedFrom === liveTarget.id);
+          const afterAll = allTasks();
+          const next = afterAll.find((task) => task.generatedFrom === liveTarget.id);
           if (next?.dueDate) {
+            const visibility =
+              next.visibleFrom && next.visibleFrom > today()
+                ? `将于 ${next.visibleFrom} 起显示`
+                : "已显示";
             notes.push(
               existingNext
-                ? `下一次重复任务在 ${next.dueDate} 到期`
-                : `下一次重复任务已生成，截止 ${next.dueDate}`,
+                ? `下一次重复任务${visibility}（截止 ${next.dueDate}）`
+                : `下一次重复任务已生成，${visibility}（截止 ${next.dueDate}）`,
             );
+            nextOccurrence = {
+              title: next.title,
+              dueDate: next.dueDate,
+              ...(next.visibleFrom ? { visibleFrom: next.visibleFrom } : {}),
+            };
           }
         }
         // 子任务勾选会联动父任务；挂靠/移出也可能让原父任务或新父任务自动完成。
@@ -703,7 +721,11 @@ export function createAgent({
 
         const base = receiptForUpdate(liveTarget, parsed.data, updated);
         receipts.push(notes.length > 0 ? `${base}，${notes.join("，")}` : base);
-        return { updated: describe(list, updated), tasks: numbered(list) };
+        return {
+          updated: describe(list, updated),
+          ...(nextOccurrence ? { nextOccurrence } : {}),
+          tasks: numbered(list),
+        };
       }
 
       case "delete_task": {
@@ -712,13 +734,13 @@ export function createAgent({
         const target = snapshot[parsed.data.number - 1];
         if (!target) return { error: `清单里没有第 ${parsed.data.number} 条任务，请先核对序号。` };
 
-        const all = tasks.list({ includeArchived: true });
+        const all = allTasks();
         const liveTarget = all.find((task) => task.id === target.id);
         if (!liveTarget) return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
         if (liveTarget.archivedAt) {
           return { error: "这条任务已归档，请先在右侧看板的「归档」视图恢复后再操作。" };
         }
-        const before = tasks.list();
+        const before = activeTasks();
         const children = before.filter((task) => task.parentId === liveTarget.id);
         if (children.length > 0 && !options.allowCascadeDelete) {
           return {
@@ -732,7 +754,7 @@ export function createAgent({
         if (!tasks.remove(liveTarget.id)) {
           return { error: "这条任务刚被删除了，请刷新清单后再操作。" };
         }
-        const after = tasks.list();
+        const after = activeTasks();
         const parentAfter = parentBefore
           ? after.find((task) => task.id === parentBefore.id)
           : undefined;
@@ -770,7 +792,7 @@ export function createAgent({
     const parsed = confirmWithUserArgs.safeParse(args);
     if (!parsed.success) return invalidArgs(parsed.error);
 
-    const all = tasks.list({ includeArchived: true });
+    const all = allTasks();
     const actions: ConfirmAction[] = [];
     const missing: string[] = [];
     for (const action of parsed.data.actions) {
@@ -882,8 +904,8 @@ export function createAgent({
     const missed: string[] = [];
     for (const action of selection) {
       // 每条都取最新清单：从提出候选到用户确认之间，用户可能直接改过右侧看板。
-      const snapshot = tasks.list();
-      const everything = tasks.list({ includeArchived: true });
+      const snapshot = activeTasks();
+      const everything = allTasks();
       if (action.op === "create") {
         const { parentId, ...fields } = action.fields ?? {};
         let parentNumber: number | undefined;
@@ -1073,7 +1095,7 @@ export function createAgent({
       "- 完成状态由系统联动：父任务完成时子任务一起完成，子任务全部完成时父任务自动完成；给已完成的父任务新增子任务会让父任务恢复为未完成。直接引用工具返回的最新清单，不要自己推断联动结果。",
       "- 删除带子任务的父任务必须调用 confirm_with_user 让用户确认，不要直接调用 delete_task（会被系统拒绝）；候选 label 写清删除对象，系统会自动补充子任务数量。",
       "- 用户说「每天/每周/每月」重复时，用 repeat 标记重复任务：repeat 只能是每天、每周、每月，且必须同时有 dueDate；重复任务只能是独立的顶级任务，不能有子任务；子任务和已有子任务的任务都不能设为重复。",
-      "- 重复任务的 dueDate 是本次到期日。把重复任务标记完成时，系统会自动按上一次截止日期加一个周期生成下一条待办（每月按月末截断），并在收据里说明下一次的日期；不要手动再创建下一条，也不要反复标记完成。",
+      "- 重复任务的 dueDate 是本次到期日。把重复任务标记完成时，系统会自动按上一次截止日期加一个周期生成下一条待办（每月按月末截断），但下一条只在下一个周期开始日（每天任务次日、每周任务下周一、每月任务下月 1 号）才重新出现在清单里；在此之前只在日历里可见。完成后的工具结果会带 nextOccurrence（下一次的显示日期和截止日期），用它告诉用户；不要手动再创建下一条，也不要因为清单里暂时没有就重复创建。",
       "- 修改重复周期用 repeat，取消重复用 clearRepeat；取消后就是普通任务，截止日期保留。重复任务要清除截止日期时必须同时用 clearRepeat 取消重复。",
       "- 归档只能在右侧任务看板操作：归档的任务不会出现在你的清单里，你无法查看或修改。用户要求归档时，告诉对方用看板上的「归档」或「归档全部已完成」；需要恢复时进入看板的「归档」视图点「恢复」。",
       "- 清单里没有标注后果和任务量的旧任务，在你修改它时顺带补上；用户要求重新评估清单时，逐条判断并更新 impact / effort。",
@@ -1106,7 +1128,7 @@ export function createAgent({
   }
 
   function formatTaskList() {
-    const list = numbered(tasks.list());
+    const list = numbered(activeTasks());
     if (list.length === 0) return "（清单为空）";
     return list
       .map((task) => {

@@ -364,6 +364,10 @@ test("任务 API 支持重复任务并在完成时生成下一次", async (t) =>
 
   await request("PATCH", `/api/tasks/${created.body.id}`, { done: true });
   let list = (await request("GET", collection)).body;
+  assert.equal(list.length, 1); // 下一次还没到周期开始日，默认清单不显示
+  assert.equal(list[0].done, true);
+
+  list = (await request("GET", `${collection}?includeScheduled=true`)).body;
   assert.equal(list.length, 2);
   const next = list.find(
     (task: Record<string, unknown>) => task.title === "喝水" && task.done === false,
@@ -371,10 +375,11 @@ test("任务 API 支持重复任务并在完成时生成下一次", async (t) =>
   assert.equal(next?.dueDate, "2026-11-28");
   assert.equal(next?.repeat, "每天");
   assert.equal("generatedFrom" in (next ?? {}), false);
+  assert.equal("visibleFrom" in (next ?? {}), false);
 
   await request("PATCH", `/api/tasks/${created.body.id}`, { done: true });
-  list = (await request("GET", collection)).body;
-  assert.equal(list.length, 2);
+  assert.equal((await request("GET", collection)).body.length, 1);
+  assert.equal((await request("GET", `${collection}?includeScheduled=true`)).body.length, 2);
 });
 
 test("任务 API 校验重复任务的截止日期、层级和子任务限制", async (t) => {

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { addDays, addMonthsClamped, nextRepeatDate } from "./assessment.ts";
+import { addDays, addMonthsClamped, nextRepeatDate, repeatCycleStart } from "./assessment.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
 async function createStore(t: TestContext) {
@@ -24,6 +24,9 @@ test("日期辅助：跨月、跨年与月末截断", () => {
   assert.equal(nextRepeatDate("2026-11-27", "每天"), "2026-11-28");
   assert.equal(nextRepeatDate("2026-11-27", "每周"), "2026-12-04");
   assert.equal(nextRepeatDate("2026-01-31", "每月"), "2026-02-28");
+  assert.equal(repeatCycleStart("2026-11-28", "每天"), "2026-11-28");
+  assert.equal(repeatCycleStart("2026-12-04", "每周"), "2026-11-30");
+  assert.equal(repeatCycleStart("2026-02-28", "每月"), "2026-02-01");
 });
 
 test("归档：只归档已完成的顶级家庭，并能在归档视图恢复", async (t) => {
@@ -101,7 +104,7 @@ test("归档记录不会被后续活动任务的写入丢掉", async (t) => {
   assert.equal(reloaded.list({ includeArchived: true }).length, 1);
 });
 
-test("重复任务：完成时按截止日期生成下一次，重复完成不重复生成", async (t) => {
+test("重复任务：完成时生成下一次，周期开始日前对清单隐藏，重复完成不重复生成", async (t) => {
   const { tasks } = await createStore(t);
   const source = tasks.create("喝水", {
     dueDate: "2026-11-27",
@@ -112,43 +115,58 @@ test("重复任务：完成时按截止日期生成下一次，重复完成不�
   });
   tasks.update(source.id, { done: true });
 
-  let list = tasks.list();
+  const list = tasks.list({ includeScheduled: true });
   assert.equal(list.length, 2);
   const next = list[1];
   assert.equal(next?.title, "喝水");
   assert.equal(next?.done, false);
   assert.equal(next?.dueDate, "2026-11-28");
+  assert.equal(next?.visibleFrom, "2026-11-28");
   assert.equal(next?.repeat, "每天");
   assert.equal(next?.parentId, undefined);
   assert.equal(next?.generatedFrom, source.id);
   assert.equal(next?.priority, "低");
 
+  assert.equal(tasks.list({ today: "2026-11-27" }).length, 1);
+  assert.equal(tasks.list({ today: "2026-11-28" }).length, 2);
+
   tasks.update(source.id, { done: true });
-  assert.equal(tasks.list().length, 2);
+  assert.equal(tasks.list({ includeScheduled: true }).length, 2);
   tasks.update(source.id, { done: false });
   tasks.update(source.id, { done: true });
-  assert.equal(tasks.list().length, 2);
-  assert.equal(tasks.list({ includeArchived: true }).length, 2);
+  assert.equal(tasks.list({ includeScheduled: true }).length, 2);
+  assert.equal(tasks.list({ includeArchived: true, includeScheduled: true }).length, 2);
 });
 
 test("重复任务：每周、每月顺延与取消重复后不再生成", async (t) => {
   const { tasks } = await createStore(t);
   const weekly = tasks.create("周报", { dueDate: "2026-11-27", repeat: "每周" });
   tasks.update(weekly.id, { done: true });
-  assert.equal(tasks.list()[1]?.dueDate, "2026-12-04");
+  const weeklyList = tasks.list({ includeScheduled: true });
+  assert.equal(weeklyList[1]?.dueDate, "2026-12-04");
+  assert.equal(weeklyList[1]?.visibleFrom, "2026-11-30");
+  assert.equal(
+    tasks.list({ today: "2026-11-29" }).some((task) => task.generatedFrom === weekly.id),
+    false,
+  );
+  assert.equal(
+    tasks.list({ today: "2026-11-30" }).some((task) => task.generatedFrom === weekly.id),
+    true,
+  );
 
   const monthly = tasks.create("月度账单", { dueDate: "2026-01-31", repeat: "每月" });
   tasks.update(monthly.id, { done: true });
-  assert.equal(
-    tasks.list().find((task) => task.generatedFrom === monthly.id)?.dueDate,
-    "2026-02-28",
-  );
+  const monthlyNext = tasks
+    .list({ includeScheduled: true })
+    .find((task) => task.generatedFrom === monthly.id);
+  assert.equal(monthlyNext?.dueDate, "2026-02-28");
+  assert.equal(monthlyNext?.visibleFrom, "2026-02-01");
 
   const cleared = tasks.create("取消重复", { dueDate: "2026-11-27", repeat: "每天" });
   tasks.update(cleared.id, { repeat: undefined });
   tasks.update(cleared.id, { done: true });
   assert.equal(
-    tasks.list().some((task) => task.generatedFrom === cleared.id),
+    tasks.list({ includeScheduled: true }).some((task) => task.generatedFrom === cleared.id),
     false,
   );
 });

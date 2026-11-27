@@ -22,9 +22,14 @@ async function responseError(response: Response, fallback: string) {
   return new Error(fallback);
 }
 
-export async function fetchTasks(options: { archived?: boolean } = {}): Promise<Task[]> {
-  const url = options.archived ? "/api/tasks?archived=true" : "/api/tasks";
-  const response = await fetch(url);
+export async function fetchTasks(
+  options: { archived?: boolean; includeScheduled?: boolean } = {},
+): Promise<Task[]> {
+  const params = new URLSearchParams();
+  if (options.archived) params.set("archived", "true");
+  if (options.includeScheduled) params.set("includeScheduled", "true");
+  const query = params.toString();
+  const response = await fetch(query ? `/api/tasks?${query}` : "/api/tasks");
   if (!response.ok) throw new Error("任务列表加载失败。");
   return response.json();
 }

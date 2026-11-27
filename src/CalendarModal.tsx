@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { buildVirtualOccurrences, type VirtualOccurrence } from "./calendar-recurrence.ts";
 import type { Task } from "./task-client.ts";
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
@@ -65,7 +66,20 @@ export function CalendarModal({ tasks, onClose }: CalendarModalProps) {
     new Date(start + index * 86_400_000).toISOString().slice(0, 10),
   );
   const currentMonthKey = `${month.year}-${pad(month.monthIndex + 1)}`;
+  const monthStart = dateKey(month.year, month.monthIndex, 1);
+  const monthEnd = new Date(Date.UTC(month.year, month.monthIndex + 1, 0))
+    .toISOString()
+    .slice(0, 10);
+
+  const virtualByDate = new Map<string, VirtualOccurrence[]>();
+  for (const occurrence of buildVirtualOccurrences(tasks, monthStart, monthEnd, today)) {
+    const dayOccurrences = virtualByDate.get(occurrence.date) ?? [];
+    dayOccurrences.push(occurrence);
+    virtualByDate.set(occurrence.date, dayOccurrences);
+  }
+
   const selectedTasks = [...(byDate.get(selected) ?? [])].sort(dayTaskSort);
+  const selectedVirtual = virtualByDate.get(selected) ?? [];
   const unscheduledCount = tasks.filter((task) => !task.dueDate).length;
 
   function shiftMonth(delta: number) {
@@ -145,6 +159,8 @@ export function CalendarModal({ tasks, onClose }: CalendarModalProps) {
         <div className="calendar-grid">
           {cells.map((cell) => {
             const dayTasks = byDate.get(cell) ?? [];
+            const dayVirtual = virtualByDate.get(cell) ?? [];
+            const dayCount = dayTasks.length + dayVirtual.length;
             const className = [
               "calendar-cell",
               cell.startsWith(currentMonthKey) ? "" : "outside",
@@ -157,14 +173,14 @@ export function CalendarModal({ tasks, onClose }: CalendarModalProps) {
               <button
                 key={cell}
                 className={className}
-                aria-label={`${cell}，${dayTasks.length} 条任务`}
+                aria-label={`${cell}，${dayCount} 条任务`}
                 aria-pressed={cell === selected}
                 onClick={() => chooseDay(cell)}
               >
                 <span className="calendar-day">{Number(cell.slice(8))}</span>
-                {dayTasks.length > 0 && (
+                {dayCount > 0 && (
                   <span className="calendar-dot" aria-hidden="true">
-                    {dayTasks.length}
+                    {dayCount}
                   </span>
                 )}
               </button>
@@ -174,7 +190,7 @@ export function CalendarModal({ tasks, onClose }: CalendarModalProps) {
 
         <section className="calendar-day-panel" aria-live="polite">
           <h3>{selected} 的任务</h3>
-          {selectedTasks.length === 0 ? (
+          {selectedTasks.length === 0 && selectedVirtual.length === 0 ? (
             <p className="calendar-empty">这天没有任务。</p>
           ) : (
             <ul className="calendar-task-list">
@@ -187,6 +203,15 @@ export function CalendarModal({ tasks, onClose }: CalendarModalProps) {
                     {task.effort ? ` · 任务量 ${task.effort}` : ""}
                     {task.repeat ? ` · 重复 ${task.repeat}` : ""}
                   </span>
+                </li>
+              ))}
+              {selectedVirtual.map((occurrence, index) => (
+                <li
+                  key={`virtual-${occurrence.title}-${occurrence.repeat}-${index}`}
+                  className="calendar-task virtual"
+                >
+                  <span className="calendar-task-title">{occurrence.title}</span>
+                  <span className="calendar-task-meta">重复安排 · 重复 {occurrence.repeat}</span>
                 </li>
               ))}
             </ul>

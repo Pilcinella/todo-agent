@@ -92,3 +92,18 @@ export function nextRepeatDate(dueDate: string, repeat: Repeat): string {
   if (repeat === "每周") return addDays(dueDate, 7);
   return addMonthsClamped(dueDate, 1);
 }
+
+/**
+ * 下一次重复任务在清单中开始显示的日期（周期开始日）：
+ * 每天 = 当天；每周 = 所在周的周一；每月 = 所在月的 1 号。
+ * 例：周五到期的周任务，下一次下周五到期，但下周一就重新出现在清单里。
+ */
+export function repeatCycleStart(dueDate: string, repeat: Repeat): string {
+  if (repeat === "每天") return dueDate;
+  if (repeat === "每周") {
+    const weekday = new Date(dueDate + "T00:00:00Z").getUTCDay(); // 0=周日
+    const daysSinceMonday = (weekday + 6) % 7;
+    return addDays(dueDate, -daysSinceMonday);
+  }
+  return `${dueDate.slice(0, 7)}-01`;
+}

@@ -1136,6 +1136,9 @@ test("重复任务：系统提示包含规则，清单标注重复频率并隐�
   const system = String(requests[0]?.messages[0]?.content);
   assert.match(system, /重复每天/);
   assert.match(system, /必须同时有 dueDate/);
+  assert.match(system, /周期开始日/);
+  assert.match(system, /日历里可见/);
+  assert.match(system, /nextOccurrence/);
   assert.match(system, /归档只能在右侧任务看板操作/);
   assert.match(system, /喝水/);
   assert.doesNotMatch(system, /归档专属任务/);
@@ -1178,16 +1181,25 @@ test("重复任务：完成时生成下一次，重复完成不重复生成", as
     impact: "轻",
     effort: "小",
   });
-  const { client } = createScriptedClient([
+  const { client, requests } = createScriptedClient([
     { toolCalls: [{ id: "call-1", name: "update_task", args: { number: 1, done: true } }] },
     { finishReason: "length" },
   ]);
   const answer = await createAgent({ tasks, client, now })([
     { role: "user", content: "喝水完成了" },
   ]);
-  assert.equal(tasks.list().length, 2);
-  assert.equal(tasks.list()[1]?.dueDate, "2026-11-28");
-  assert.match(answer.content, /下一次重复任务已生成，截止 2026-11-28/);
+  assert.equal(tasks.list().length, 1); // 未到周期开始日，智能体清单里看不到下一条
+  const scheduled = tasks.list({ includeScheduled: true });
+  assert.equal(scheduled.length, 2);
+  assert.equal(scheduled[1]?.dueDate, "2026-11-28");
+  assert.equal(scheduled[1]?.visibleFrom, "2026-11-28");
+  const [toolResult] = toolResults(requests[1]);
+  assert.deepEqual(toolResult.nextOccurrence, {
+    title: "喝水",
+    dueDate: "2026-11-28",
+    visibleFrom: "2026-11-28",
+  });
+  assert.match(answer.content, /下一次重复任务已生成，将于 2026-11-28 起显示/);
 
   const second = createScriptedClient([
     { toolCalls: [{ id: "call-2", name: "update_task", args: { number: 1, done: true } }] },
@@ -1196,8 +1208,8 @@ test("重复任务：完成时生成下一次，重复完成不重复生成", as
   const secondAnswer = await createAgent({ tasks, client: second.client, now })([
     { role: "user", content: "再标记一次" },
   ]);
-  assert.equal(tasks.list().length, 2);
-  assert.match(secondAnswer.content, /下一次重复任务在 2026-11-28 到期/);
+  assert.equal(tasks.list({ includeScheduled: true }).length, 2);
+  assert.match(secondAnswer.content, /下一次重复任务将于 2026-11-28 起显示/);
 });
 
 test("重复任务：缺少截止日期或挂到父任务下时报错", async (t) => {

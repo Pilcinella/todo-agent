@@ -5,8 +5,10 @@ import { z } from "zod";
 import {
   effortSchema,
   impactSchema,
+  localDate,
   nextRepeatDate,
   prioritySchema,
+  repeatCycleStart,
   repeatSchema,
   urgencySchema,
   type Repeat,
@@ -38,6 +40,8 @@ const storedTask = z.looseObject({
   archivedAt: z.string().optional(),
   repeat: repeatSchema.optional(),
   generatedFrom: z.string().optional(),
+  // 下一次重复任务在周期开始日之前不进入活动清单；日历仍可查看。
+  visibleFrom: dueDateSchema.optional(),
 });
 const taskList = z.array(storedTask);
 export type Task = z.infer<typeof storedTask>;
@@ -65,6 +69,10 @@ export interface TaskListOptions {
   archived?: boolean;
   /** 返回全部任务（含归档）。 */
   includeArchived?: boolean;
+  /** 返回尚未到显示时间的重复任务（日历使用）。 */
+  includeScheduled?: boolean;
+  /** 判定可见性的「今天」，默认按北京时间取当前日期。 */
+  today?: string;
 }
 
 export type ParentIssue = "missing" | "nested" | "self" | "has-children" | "archived" | "repeating";
@@ -147,8 +155,12 @@ export function createJsonTaskStore(filename: string): TaskStore {
 
   function list(options: TaskListOptions = {}): Task[] {
     const tasks = readAll();
-    if (options.includeArchived) return tasks;
-    return tasks.filter((task) => (options.archived ? Boolean(task.archivedAt) : !task.archivedAt));
+    const filtered = options.includeArchived
+      ? tasks
+      : tasks.filter((task) => (options.archived ? Boolean(task.archivedAt) : !task.archivedAt));
+    if (options.includeScheduled) return filtered;
+    const today = options.today ?? localDate(new Date());
+    return filtered.filter((task) => !task.visibleFrom || task.visibleFrom <= today);
   }
 
   // 父任务的完成状态跟随直接子任务：全部完成才算完成；没有子任务或已归档时保持原状态。
@@ -179,11 +191,13 @@ export function createJsonTaskStore(filename: string): TaskStore {
     if (hasChildren(tasks, task.id)) return;
     if (tasks.some((item) => item.generatedFrom === task.id)) return;
 
+    const dueDate = nextRepeatDate(task.dueDate, task.repeat);
     tasks.push({
       id: randomUUID(),
       title: task.title,
       done: false,
-      dueDate: nextRepeatDate(task.dueDate, task.repeat),
+      dueDate,
+      visibleFrom: repeatCycleStart(dueDate, task.repeat),
       ...(task.impact ? { impact: task.impact } : {}),
       ...(task.urgency ? { urgency: task.urgency } : {}),
       ...(task.priority ? { priority: task.priority } : {}),

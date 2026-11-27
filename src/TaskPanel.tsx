@@ -19,6 +19,14 @@ function localToday() {
   return new Intl.DateTimeFormat("en-CA", { dateStyle: "short" }).format(new Date());
 }
 
+// 重复任务是否到显示时间由服务端按北京时间判断，跨日检查也用同一时区。
+function beijingToday() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    dateStyle: "short",
+  }).format(new Date());
+}
+
 function dueLabel(dueDate?: string) {
   if (!dueDate) return "";
   const days = Math.round((Date.parse(dueDate) - Date.parse(localToday())) / 86_400_000);
@@ -195,7 +203,12 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>("");
   const [dueFilter, setDueFilter] = useState<DueFilter>("");
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const closeCalendar = useCallback(() => setCalendarOpen(false), []);
+  const [calendarTasks, setCalendarTasks] = useState<Task[] | null>(null);
+  const [dayTick, setDayTick] = useState(0);
+  const closeCalendar = useCallback(() => {
+    setCalendarOpen(false);
+    setCalendarTasks(null);
+  }, []);
   const requestId = useRef(0);
 
   const load = useCallback(async () => {
@@ -214,6 +227,43 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
   useEffect(() => {
     void load();
   }, [load, refreshToken]);
+
+  // 北京时间跨日后自动重新拉取，让到期的重复任务无需手动刷新就出现在清单。
+  useEffect(() => {
+    let day = beijingToday();
+    const checkDay = () => {
+      const current = beijingToday();
+      if (current === day) return;
+      day = current;
+      setDayTick((tick) => tick + 1);
+      void load();
+    };
+    const timer = window.setInterval(checkDay, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") checkDay();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [load]);
+
+  // 日历需要看到尚未到显示时间的下一次重复任务。
+  useEffect(() => {
+    if (!calendarOpen) return;
+    let cancelled = false;
+    void fetchTasks({ includeScheduled: true })
+      .then((next) => {
+        if (!cancelled) setCalendarTasks(next);
+      })
+      .catch(() => {
+        // 拉取失败时日历退回使用当前清单数据。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [calendarOpen, refreshToken, dayTick]);
 
   const byId = new Map<string, Task>(tasks.map((task): [string, Task] => [task.id, task]));
   // 父任务缺失或父任务本身也是子任务（异常数据）时按顶级任务展示，避免任务被藏起来。
@@ -279,6 +329,7 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
     setTasks([]);
     setError("");
     setCalendarOpen(false);
+    setCalendarTasks(null);
   }
 
   function clearFilters() {
@@ -336,191 +387,218 @@ export function TaskPanel({ refreshToken }: TaskPanelProps) {
 
   return (
     <aside className="panel" aria-label="任务看板">
-      <header className="panel-head">
-        <div className="panel-head-row">
-          <strong>{view === "active" ? "任务清单" : "归档"}</strong>
-          <span>
-            {view === "active"
-              ? `${pendingCount} 待办 · ${completedCount} 已完成`
-              : `${tasks.length} 条已归档`}
-          </span>
-        </div>
-        <div className="panel-tabs" role="tablist" aria-label="清单视图">
-          <button
-            role="tab"
-            aria-selected={view === "active"}
-            className={`panel-tab${view === "active" ? " active" : ""}`}
-            onClick={() => switchView("active")}
-          >
-            清单
-          </button>
-          <button
-            role="tab"
-            aria-selected={view === "archived"}
-            className={`panel-tab${view === "archived" ? " active" : ""}`}
-            onClick={() => switchView("archived")}
-          >
-            归档
-          </button>
-        </div>
-      </header>
-
-      <div className="panel-tools">
-        <input
-          className="filter-search"
-          type="search"
-          placeholder="搜索任务标题…"
-          aria-label="搜索任务标题"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-        />
-        <div className="filter-row">
-          <select
-            className="filter-select"
-            aria-label="按优先级筛选"
-            value={priorityFilter}
-            onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}
-          >
-            <option value="">全部优先级</option>
-            <option value="高">高</option>
-            <option value="中">中</option>
-            <option value="低">低</option>
-          </select>
-          <select
-            className="filter-select"
-            aria-label="按到期状态筛选"
-            value={dueFilter}
-            onChange={(event) => setDueFilter(event.target.value as DueFilter)}
-          >
-            <option value="">全部到期</option>
-            <option value="overdue">已逾期</option>
-            <option value="today">今天</option>
-            <option value="week">未来 7 天</option>
-            <option value="none">无截止日期</option>
-          </select>
-        </div>
-        <div className="panel-actions">
-          {view === "active" && (
+      <div className="panel-scroll">
+        <header className="panel-head">
+          <div className="panel-head-row">
+            <strong>{view === "active" ? "任务清单" : "归档"}</strong>
+            <span>
+              {view === "active"
+                ? `${pendingCount} 待办 · ${completedCount} 已完成`
+                : `${tasks.length} 条已归档`}
+            </span>
+          </div>
+          <div className="panel-tabs" role="tablist" aria-label="清单视图">
             <button
-              className="panel-action"
-              aria-expanded={calendarOpen}
-              onClick={() => setCalendarOpen(true)}
+              role="tab"
+              aria-selected={view === "active"}
+              className={`panel-tab${view === "active" ? " active" : ""}`}
+              onClick={() => switchView("active")}
             >
-              日历
+              清单
             </button>
-          )}
+            <button
+              role="tab"
+              aria-selected={view === "archived"}
+              className={`panel-tab${view === "archived" ? " active" : ""}`}
+              onClick={() => switchView("archived")}
+            >
+              归档
+            </button>
+          </div>
+        </header>
+
+        <div className="panel-tools">
+          <input
+            className="filter-search"
+            type="search"
+            placeholder="搜索任务标题…"
+            aria-label="搜索任务标题"
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+          />
+          <div className="filter-row">
+            <select
+              className="filter-select"
+              aria-label="按优先级筛选"
+              value={priorityFilter}
+              onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}
+            >
+              <option value="">全部优先级</option>
+              <option value="高">高</option>
+              <option value="中">中</option>
+              <option value="低">低</option>
+            </select>
+            <select
+              className="filter-select"
+              aria-label="按到期状态筛选"
+              value={dueFilter}
+              onChange={(event) => setDueFilter(event.target.value as DueFilter)}
+            >
+              <option value="">全部到期</option>
+              <option value="overdue">已逾期</option>
+              <option value="today">今天</option>
+              <option value="week">未来 7 天</option>
+              <option value="none">无截止日期</option>
+            </select>
+          </div>
           {filtersActive && (
-            <button className="panel-action" onClick={clearFilters}>
+            <div className="panel-actions">
+              <button className="panel-action" onClick={clearFilters}>
+                清除筛选
+              </button>
+            </div>
+          )}
+        </div>
+
+        {filtersActive && visibleTaskCount > 0 && (
+          <p className="filter-summary">筛选出 {visibleTaskCount} 条任务</p>
+        )}
+        {error && <p className="panel-error">{error}</p>}
+        {tasks.length === 0 && !error && (
+          <p className="panel-empty">
+            {view === "active"
+              ? "还没有任务，试着对小明说「帮我记一下买牛奶」。"
+              : "归档里还没有任务。"}
+          </p>
+        )}
+        {!error && tasks.length > 0 && visibleTaskCount === 0 && (
+          <div className="panel-empty">
+            没有符合筛选条件的任务。
+            <button className="filter-clear-inline" onClick={clearFilters}>
               清除筛选
             </button>
-          )}
-        </div>
+          </div>
+        )}
+
+        {view === "active" && pendingRoots.length > 0 && (
+          <section className="panel-section">
+            <div className="section-head">
+              <span>待办</span>
+              <span>{pendingVisibleCount}</span>
+            </div>
+            <ul className="panel-group">
+              {pendingRoots.map((task) => (
+                <li key={task.id}>
+                  <TaskRow
+                    task={task}
+                    subtasks={filteredChildren.get(task.id) ?? []}
+                    progress={progressOf(task)}
+                    onToggle={toggle}
+                    onRemove={remove}
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {view === "active" && completedRoots.length > 0 && (
+          <section className="panel-section">
+            <div className="section-head">
+              <span>已完成</span>
+              <button className="archive-all" onClick={() => void archiveAllCompleted()}>
+                归档全部已完成
+              </button>
+            </div>
+            <ul className="panel-group">
+              {completedRoots.map((task) => (
+                <li key={task.id}>
+                  <TaskRow
+                    task={task}
+                    subtasks={filteredChildren.get(task.id) ?? []}
+                    progress={progressOf(task)}
+                    onToggle={toggle}
+                    onRemove={remove}
+                    onArchive={archive}
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {view === "archived" && archivedRoots.length > 0 && (
+          <section className="panel-section">
+            <div className="section-head">
+              <span>已归档</span>
+              <span>{visibleTaskCount}</span>
+            </div>
+            <ul className="panel-group">
+              {archivedRoots.map((task) => (
+                <li key={task.id}>
+                  <TaskRow
+                    task={task}
+                    subtasks={filteredChildren.get(task.id) ?? []}
+                    progress={progressOf(task)}
+                    archivedView
+                    onRestore={restore}
+                  />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+
+      <footer className="panel-footer">
         <div className="export-links">
-          导出：
-          <a href="/api/export/json" download>
+          <span className="export-label">导出</span>
+          <a className="export-button" href="/api/export/json" download>
             JSON
           </a>
-          <span aria-hidden="true">·</span>
-          <a href="/api/export/markdown" download>
+          <a className="export-button" href="/api/export/markdown" download>
             Markdown
           </a>
-          <span aria-hidden="true">·</span>
-          <a href="/api/export/ics" download>
+          <a className="export-button" href="/api/export/ics" download>
             ICS
           </a>
         </div>
-      </div>
-
-      {filtersActive && visibleTaskCount > 0 && (
-        <p className="filter-summary">筛选出 {visibleTaskCount} 条任务</p>
-      )}
-      {error && <p className="panel-error">{error}</p>}
-      {tasks.length === 0 && !error && (
-        <p className="panel-empty">
-          {view === "active"
-            ? "还没有任务，试着对小明说「帮我记一下买牛奶」。"
-            : "归档里还没有任务。"}
-        </p>
-      )}
-      {!error && tasks.length > 0 && visibleTaskCount === 0 && (
-        <div className="panel-empty">
-          没有符合筛选条件的任务。
-          <button className="filter-clear-inline" onClick={clearFilters}>
-            清除筛选
+        {view === "active" && (
+          <button
+            className="calendar-button"
+            type="button"
+            aria-label="打开任务日历"
+            aria-expanded={calendarOpen}
+            title="日历"
+            onClick={() => {
+              setCalendarTasks(null);
+              setCalendarOpen(true);
+            }}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <rect x="3" y="5" width="18" height="16" rx="2" />
+              <line x1="16" y1="3" x2="16" y2="7" />
+              <line x1="8" y1="3" x2="8" y2="7" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
           </button>
-        </div>
-      )}
+        )}
+      </footer>
 
-      {view === "active" && pendingRoots.length > 0 && (
-        <section className="panel-section">
-          <div className="section-head">
-            <span>待办</span>
-            <span>{pendingVisibleCount}</span>
-          </div>
-          <ul className="panel-group">
-            {pendingRoots.map((task) => (
-              <li key={task.id}>
-                <TaskRow
-                  task={task}
-                  subtasks={filteredChildren.get(task.id) ?? []}
-                  progress={progressOf(task)}
-                  onToggle={toggle}
-                  onRemove={remove}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
+      {calendarOpen && view === "active" && (
+        <CalendarModal key={dayTick} tasks={calendarTasks ?? tasks} onClose={closeCalendar} />
       )}
-
-      {view === "active" && completedRoots.length > 0 && (
-        <section className="panel-section">
-          <div className="section-head">
-            <span>已完成</span>
-            <button className="archive-all" onClick={() => void archiveAllCompleted()}>
-              归档全部已完成
-            </button>
-          </div>
-          <ul className="panel-group">
-            {completedRoots.map((task) => (
-              <li key={task.id}>
-                <TaskRow
-                  task={task}
-                  subtasks={filteredChildren.get(task.id) ?? []}
-                  progress={progressOf(task)}
-                  onToggle={toggle}
-                  onRemove={remove}
-                  onArchive={archive}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {view === "archived" && archivedRoots.length > 0 && (
-        <section className="panel-section">
-          <div className="section-head">
-            <span>已归档</span>
-            <span>{visibleTaskCount}</span>
-          </div>
-          <ul className="panel-group">
-            {archivedRoots.map((task) => (
-              <li key={task.id}>
-                <TaskRow
-                  task={task}
-                  subtasks={filteredChildren.get(task.id) ?? []}
-                  progress={progressOf(task)}
-                  archivedView
-                  onRestore={restore}
-                />
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {calendarOpen && view === "active" && <CalendarModal tasks={tasks} onClose={closeCalendar} />}
     </aside>
   );
 }

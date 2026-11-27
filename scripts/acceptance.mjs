@@ -12,7 +12,7 @@ let passed = 0;
  * @typedef {Record<string, unknown>[]} TaskList
  * @typedef {{ label: string, op: string, taskId?: string, fields?: Record<string, unknown> }} ConfirmAction
  * @typedef {{ actions: ConfirmAction[] }} ConfirmList
- * @typedef {{ snapshots: TaskList[], replies: string[], confirms: (ConfirmList | null)[], tasks: TaskList }} EvalContext
+ * @typedef {{ snapshots: TaskList[], scheduledSnapshots: TaskList[], replies: string[], confirms: (ConfirmList | null)[], tasks: TaskList }} EvalContext
  * @typedef {string | { confirm: "all" | number[] }} Turn
  * @typedef {{ name: string, seed?: SeedTask[], turns: Turn[], verify(ctx: EvalContext): string[] }} Scenario
  */
@@ -453,7 +453,7 @@ const scenarios = [
   {
     name: "重复：每天任务完成后生成下一次",
     turns: ["帮我记一下从明天开始每天喝水", "喝水完成了"],
-    verify({ snapshots, replies }) {
+    verify({ snapshots, scheduledSnapshots, replies }) {
       const issues = [];
       const first = snapshots[0] ?? [];
       if (first.length !== 1) issues.push(`第一轮应只创建 1 条任务，实际 ${first.length}`);
@@ -464,10 +464,17 @@ const scenarios = [
       }
 
       const list = snapshots[1] ?? [];
-      if (list.length !== 2) issues.push(`完成重复任务后应有 2 条任务，实际 ${list.length}`);
+      if (list.length !== 1) {
+        issues.push(`未到周期开始日时清单应只保留已完成的本期任务，实际 ${list.length} 条`);
+      }
       const completed = list.find((task) => String(task.title).includes("喝水") && task.done);
-      const next = list.find((task) => String(task.title).includes("喝水") && !task.done);
       if (!completed) issues.push("应把第一次喝水任务标记为完成");
+      if (list.some((task) => String(task.title).includes("喝水") && !task.done)) {
+        issues.push("下一次重复任务未到显示时间，不应出现在默认清单里");
+      }
+
+      const scheduledList = scheduledSnapshots[1] ?? [];
+      const next = scheduledList.find((task) => String(task.title).includes("喝水") && !task.done);
       if (!next) {
         issues.push("应生成下一次喝水任务");
       } else {
@@ -476,7 +483,9 @@ const scenarios = [
           issues.push(`下一次截止日期应为 ${dateOffset(2)}，实际 ${next.dueDate}`);
         }
       }
-      if (!/重复|下一次|每天/.test(replies[1] ?? "")) issues.push("回复应说明下一次重复任务");
+      if (!/起显示|下次|重复|每天/.test(replies[1] ?? "")) {
+        issues.push("回复应说明下一次重复任务及显示时间");
+      }
       return issues;
     },
   },
@@ -498,8 +507,8 @@ function plain(method, path, body) {
 }
 
 async function reset(/** @type {SeedTask[]} */ seed = []) {
-  // 默认 GET 只返回活动任务；重置时必须带上归档任务，避免跨场景残留。
-  const existing = await plain("GET", "/api/tasks?includeArchived=true");
+  // 默认 GET 只返回已到显示时间的活动任务；重置必须带上归档和未到显示时间的重复任务。
+  const existing = await plain("GET", "/api/tasks?includeArchived=true&includeScheduled=true");
   for (const task of existing) {
     // 删除父任务会级联删除子任务；之后再删已经消失的子任务会返回 404，不算失败。
     const response = await fetch(`${base}/api/tasks/${task.id}`, { method: "DELETE" });
@@ -529,6 +538,7 @@ async function runScenario(/** @type {Scenario} */ scenario) {
   const history = [];
   const replies = [];
   const snapshots = [];
+  const scheduledSnapshots = [];
   const confirms = [];
 
   async function sendTurn(content, selection) {
@@ -542,6 +552,7 @@ async function runScenario(/** @type {Scenario} */ scenario) {
     replies.push(data.reply);
     confirms.push(data.confirm ?? null);
     snapshots.push(await plain("GET", "/api/tasks"));
+    scheduledSnapshots.push(await plain("GET", "/api/tasks?includeScheduled=true"));
   }
 
   for (const turn of scenario.turns) {
@@ -561,7 +572,7 @@ async function runScenario(/** @type {Scenario} */ scenario) {
   }
 
   const tasks = await plain("GET", "/api/tasks");
-  return scenario.verify({ snapshots, replies, confirms, tasks });
+  return scenario.verify({ snapshots, scheduledSnapshots, replies, confirms, tasks });
 }
 
 const selected = filter ? scenarios.filter((s) => s.name.includes(filter)) : scenarios;

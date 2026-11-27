@@ -90,8 +90,8 @@ function archiveFailureMessage(failure: ArchiveFailure) {
 
 /** 对外返回有效优先级：用户显式指定的优先，否则按后果 × 紧迫度计算。 */
 function present(task: Task, today: string): Task {
-  // generatedFrom 是重复任务链的内部字段，不暴露给 HTTP 客户端。
-  const { generatedFrom: _generatedFrom, ...visible } = task;
+  // generatedFrom / visibleFrom 是重复任务调度的内部字段，不暴露给 HTTP 客户端。
+  const { generatedFrom: _generatedFrom, visibleFrom: _visibleFrom, ...visible } = task;
   const priority = priorityOf(task, today);
   return priority ? { ...visible, priority } : visible;
 }
@@ -102,10 +102,13 @@ export function taskRouter(tasks: TaskStore, now: () => Date = () => new Date())
 
   router.get("/", (req, res) => {
     const date = today();
-    const options =
-      req.query.includeArchived === "true"
+    const options = {
+      today: date,
+      includeScheduled: req.query.includeScheduled === "true",
+      ...(req.query.includeArchived === "true"
         ? { includeArchived: true }
-        : { archived: req.query.archived === "true" };
+        : { archived: req.query.archived === "true" }),
+    };
     res.json(tasks.list(options).map((task) => present(task, date)));
   });
 
@@ -117,7 +120,7 @@ export function taskRouter(tasks: TaskStore, now: () => Date = () => new Date())
           "请提供有效的任务字段：title 为 1 至 200 个字符，impact/effort/urgency/priority 需使用允许的取值，parentId 需为已有顶级任务的 ID，repeat 需为每天/每周/每月。",
       });
     }
-    const all = tasks.list({ includeArchived: true });
+    const all = tasks.list({ today: today(), includeArchived: true, includeScheduled: true });
     if (input.data.parentId) {
       const issue = parentIssue(all, input.data.parentId);
       if (issue) return res.status(400).json({ error: parentIssueMessage(issue) });
@@ -170,7 +173,7 @@ export function taskRouter(tasks: TaskStore, now: () => Date = () => new Date())
       });
     }
 
-    const all = tasks.list({ includeArchived: true });
+    const all = tasks.list({ today: today(), includeArchived: true, includeScheduled: true });
     const target = all.find((task) => task.id === req.params.id);
     if (!target) return res.status(404).json(taskNotFound);
     if (target.archivedAt) {

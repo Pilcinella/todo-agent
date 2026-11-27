@@ -8,8 +8,8 @@ paths:
   /api/tasks:
     get:
       operationId: listTasks
-      summary: 按创建顺序列出未归档任务，包括已完成任务和子任务
-      description: 返回扁平数组；子任务通过 parentId 指向父任务，仅支持一层子任务。默认隐藏归档任务。
+      summary: 按创建顺序列出当前清单中的未归档任务
+      description: 返回扁平数组；子任务通过 parentId 指向父任务，仅支持一层子任务。默认隐藏归档任务和尚未到显示时间的重复任务。
       parameters:
         - name: archived
           in: query
@@ -19,6 +19,10 @@ paths:
           in: query
           schema: { type: boolean }
           description: 为 true 时返回全部任务（含归档）；优先于 archived
+        - name: includeScheduled
+          in: query
+          schema: { type: boolean }
+          description: 为 true 时包含尚未到周期开始日、暂不进入清单的重复任务（日历使用）
       responses:
         "200":
           description: 任务列表；空列表为 []
@@ -96,7 +100,7 @@ paths:
                 repeat:
                   type: [string, "null"]
                   enum: [每天, 每周, 每月, null]
-                  description: 重复频率；必须有截止日期，且任务不能有父任务或子任务。传 null 表示取消重复
+                  description: 重复频率；必须有截止日期，且任务不能有父任务或子任务。完成后下一次在周期开始日（次日/下周一/下月 1 号）前不进入默认清单。传 null 表示取消重复
       responses:
         "200":
           description: 更新后的任务
@@ -161,7 +165,7 @@ paths:
     get:
       operationId: exportTasks
       summary: 下载任务导出文件
-      description: JSON 含全部任务（包括归档）；Markdown 按待办/已完成/已归档分栏；ICS 只导出有截止日期的未完成任务。
+      description: JSON 含全部任务（包括归档和未到显示时间的重复任务）；Markdown 按待办/已完成/已归档分栏；ICS 导出有截止日期的未完成任务（含未到显示时间的重复安排）。
       parameters:
         - name: format
           in: path
@@ -210,7 +214,7 @@ components:
     Repeat:
       type: string
       enum: [每天, 每周, 每月]
-      description: 重复频率；任务必须有截止日期且是独立顶级任务，完成时按原截止日期顺延生成下一次
+      description: 重复频率；任务必须有截止日期且是独立顶级任务，完成时按原截止日期顺延生成下一次，并在下一个周期开始日前对默认清单隐藏
     Task:
       type: object
       required: [id, title, done]

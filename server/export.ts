@@ -9,6 +9,7 @@ function escapeMarkdown(text: string) {
 function markdownMeta(task: Task, today: string) {
   const parts: string[] = [];
   if (task.dueDate) parts.push(`截止 ${task.dueDate}`);
+  if (task.visibleFrom && task.visibleFrom > today) parts.push(`从 ${task.visibleFrom} 起显示`);
   const priority = priorityOf(task, today);
   if (priority) parts.push(`优先级 ${priority}`);
   if (task.effort) parts.push(`任务量 ${task.effort}`);
@@ -113,19 +114,30 @@ export function exportRouter(tasks: TaskStore, now: () => Date = () => new Date(
   const stamp = () => localDate(now());
 
   router.get("/json", (_req, res) => {
-    const all = tasks.list({ includeArchived: true });
+    const all = tasks.list({
+      today: stamp(),
+      includeArchived: true,
+      includeScheduled: true,
+    });
     res.attachment(`todo-tasks-${stamp()}.json`);
     res.type("application/json; charset=utf-8").send(JSON.stringify(all, null, 2) + "\n");
   });
 
   router.get("/markdown", (_req, res) => {
-    const body = exportTasksMarkdown(tasks.list({ includeArchived: true }), stamp());
+    const body = exportTasksMarkdown(
+      tasks.list({ today: stamp(), includeArchived: true, includeScheduled: true }),
+      stamp(),
+    );
     res.attachment(`todo-tasks-${stamp()}.md`);
     res.type("text/markdown; charset=utf-8").send(body);
   });
 
   router.get("/ics", (_req, res) => {
-    const body = exportTasksIcs(tasks.list(), now(), stamp());
+    const body = exportTasksIcs(
+      tasks.list({ today: stamp(), includeScheduled: true }),
+      now(),
+      stamp(),
+    );
     res.attachment(`todo-tasks-${stamp()}.ics`);
     res.type("text/calendar; charset=utf-8").send(body);
   });
