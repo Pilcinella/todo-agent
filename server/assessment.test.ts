@@ -27,7 +27,7 @@ test("紧迫度按截止日期划分：3 天内紧迫，4-7 天近期，其余�
   }
 });
 
-test("优先级按 temp.md 的后果 × 紧迫度矩阵计算", () => {
+test("优先级按 ASSESSMENT.md 的后果 × 紧迫度矩阵计算", () => {
   const cases: [Impact, Urgency, Priority][] = [
     ["重", "紧迫", "高"],
     ["重", "近期", "中"],

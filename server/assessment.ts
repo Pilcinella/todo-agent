@@ -26,7 +26,7 @@ export interface AssessableTask {
 }
 
 /**
- * 紧迫度：用户显式指定优先；否则按 temp.md 的标准——
+ * 紧迫度：用户显式指定优先；否则按 ASSESSMENT.md 的标准——
  * 今天/明天/后天/3 天内/已逾期为紧迫，4-7 天后为近期，没提时间/超过 7 天为不紧迫。
  */
 export function urgencyOf(task: AssessableTask, today: string): Urgency {
@@ -39,7 +39,7 @@ export function urgencyOf(task: AssessableTask, today: string): Urgency {
 }
 
 /**
- * 优先级 = 后果 × 紧迫度（temp.md 的 2×2 表）；用户显式指定的优先级优先。
+ * 优先级 = 后果 × 紧迫度（ASSESSMENT.md 的 2×2 表）；用户显式指定的优先级优先。
  * 后果维度缺失（旧数据）且没有显式优先级时返回 undefined。
  */
 export function priorityOf(task: AssessableTask, today: string): Priority | undefined {
