@@ -112,12 +112,28 @@ const scenarios = [
   {
     name: "子任务：已完成父任务新增子任务自动恢复待办",
     turns: ["帮我记一下准备搬家", "搬家已经完成了", "还要联系搬家公司"],
-    verify({ snapshots }) {
+    verify({ snapshots, confirms }) {
       const issues = [];
       const completed = (snapshots[1] ?? []).find((task) =>
         String(task.title).includes("准备搬家"),
       );
       if (!completed?.done) issues.push("第二轮应把「准备搬家」标记为完成");
+
+      const confirmList = confirms[2];
+      if (confirmList) {
+        // 往已完成的父任务下加子任务会重新打开它，模型先列候选确认是合理路径：
+        // 候选里应给出并入「准备搬家」的方案，而不是只按独立任务创建。
+        const actions = confirmList.actions ?? [];
+        if (actions.length === 0) issues.push("候选列表不应为空");
+        const offersParent = actions.some((action) =>
+          /搬家|并入|子任务/.test(String(action.label ?? "")),
+        );
+        if (!offersParent) issues.push("候选操作应包含并入「准备搬家」的方案");
+        if ((snapshots[2] ?? []).some((task) => String(task.title).includes("联系搬家公司"))) {
+          issues.push("展示候选时不应先改动任务");
+        }
+        return issues;
+      }
 
       const list = snapshots[2] ?? [];
       const parent = list.find((task) => String(task.title).includes("准备搬家"));
@@ -483,8 +499,15 @@ const scenarios = [
           issues.push(`下一次截止日期应为 ${dateOffset(2)}，实际 ${next.dueDate}`);
         }
       }
-      if (!/起显示|下次|重复|每天/.test(replies[1] ?? "")) {
-        issues.push("回复应说明下一次重复任务及显示时间");
+      // 断言语义而非措辞：回复要同时说明「有下一次/重复」和「何时出现/到期」，
+      // 日期写全称（2026-11-30）还是缩写（11-30）、措辞如何都不影响判定。
+      const answer = replies[1] ?? "";
+      const mentionsNext = /下一条|下一次|下期|每天|重复/.test(answer);
+      const mentionsTiming = /出现|显示|到期|截止/.test(answer);
+      if (!mentionsNext || !mentionsTiming) {
+        issues.push(
+          `回复应说明下一次重复任务及显示时间（应同时提到「下一次/每天重复」和「出现/到期」），实际回复：${answer}`,
+        );
       }
       return issues;
     },

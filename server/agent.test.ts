@@ -1188,7 +1188,8 @@ test("重复任务：完成时生成下一次，重复完成不重复生成", as
   const answer = await createAgent({ tasks, client, now })([
     { role: "user", content: "喝水完成了" },
   ]);
-  assert.equal(tasks.list().length, 1); // 未到周期开始日，智能体清单里看不到下一条
+  // store 的默认「今天」取真实系统日期；这里钉到测试时钟，避免测试随时间流逝而失效。
+  assert.equal(tasks.list({ today: "2026-11-26" }).length, 1); // 未到周期开始日，清单里看不到下一条
   const scheduled = tasks.list({ includeScheduled: true });
   assert.equal(scheduled.length, 2);
   assert.equal(scheduled[1]?.dueDate, "2026-11-28");
