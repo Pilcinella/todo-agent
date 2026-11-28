@@ -1,0 +1,531 @@
+# 改标签后运行 build_tasks.py 生成 tasks.yaml，再 rescore 历史 run。
+#
+# 字段:
+#   category: 主要考察的信号类型（用于分组统计，不代表只考察这一个维度）
+#   layer:    opt=提示词迭代用；gate=只用于验收，迭代过程中不可见
+#   expect:   人工核对后的金标 (priority / effort)
+#   note:     标签依据，供核对时快速判断；有异议先改规范再改标签
+
+status: verified
+rubric_version: "0.2"
+
+items:
+  # ------------------------------------------------------------------
+  # 显式优先级：测试"用户说了就照做"（可能覆盖推断表）
+  # ------------------------------------------------------------------
+  - id: pe-001
+    text: "帮我记一下明天买牛奶，优先级高"
+    category: explicit_priority
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "显式高覆盖'明天+轻'的中；买牛奶是原子动作=小"
+  - id: pe-002
+    text: "提醒我 5 天后整理衣柜，优先级低"
+    category: explicit_priority
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "显式低；整理未说范围=中"
+  - id: pe-003
+    text: "帮我记一下明天交房租，优先级中"
+    category: explicit_priority
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "显式中覆盖'明天+房租'的高；交房租=小"
+  - id: pe-004
+    text: "帮我记一下准备 5 天后的面试，优先级高"
+    category: explicit_priority
+    layer: gate
+    expect: { priority: 高, effort: 大 }
+    note: "显式高；准备面试=大"
+  - id: pe-005
+    text: "记一下给妈妈打电话，优先级中"
+    category: explicit_priority
+    layer: gate
+    expect: { priority: 中, effort: 小 }
+    note: "显式中；打电话=小"
+  - id: pe-006
+    text: "明天交季度报告，优先级低"
+    category: explicit_priority
+    layer: gate
+    expect: { priority: 低, effort: 小 }
+    note: "显式低覆盖'明天+工作'的高；A1：用户说'交'且没说写/准备=提交材料=小"
+
+  # ------------------------------------------------------------------
+  # 显式工作量：另一维度仍按推断
+  # ------------------------------------------------------------------
+  - id: pe-007
+    text: "帮我记一下明天交报告，工作量中"
+    category: explicit_effort
+    layer: opt
+    expect: { priority: 高, effort: 中 }
+    note: "明天+工作=高；显式中"
+  - id: pe-008
+    text: "记一下今天买牛奶，工作量小"
+    category: explicit_effort
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "今天+轻=中；显式小"
+  - id: pe-009
+    text: "帮我记一下整理衣柜，工作量大"
+    category: explicit_effort
+    layer: opt
+    expect: { priority: 低, effort: 大 }
+    note: "无期限+轻=低；显式大"
+  - id: pe-010
+    text: "记一下 3 天后交房租，工作量小"
+    category: explicit_effort
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "3 天后=U2；房租=重=高；显式小"
+  - id: pe-011
+    text: "帮我记一下准备面试，工作量中"
+    category: explicit_effort
+    layer: gate
+    expect: { priority: 中, effort: 中 }
+    note: "无期限+工作=中；显式中覆盖'准备面试'默认大"
+  - id: pe-012
+    text: "记一下回复客户邮件，工作量小"
+    category: explicit_effort
+    layer: gate
+    expect: { priority: 中, effort: 小 }
+    note: "无期限+工作=中；回邮件=小"
+
+  # ------------------------------------------------------------------
+  # U2 紧迫 + 重后果 -> 高
+  # ------------------------------------------------------------------
+  - id: pe-013
+    text: "帮我记一下明天交季度报告"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "明天+工作=高；A1：用户说'交'且没说写/准备=提交材料=小"
+  - id: pe-014
+    text: "提醒我后天去银行办贷款手续"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 大 }
+    note: "后天+贷款=高；多步手续+出行=大"
+  - id: pe-015
+    text: "记一下今晚之前把合同发给客户"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "今晚+合同=高；发合同=小"
+  - id: pe-016
+    text: "帮我记一下明天上午去医院复查"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 中 }
+    note: "明天+医疗=高；单次就医出行=中"
+  - id: pe-017
+    text: "提醒我 3 天后交论文初稿"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "3 天后=U2；提交=小"
+  - id: pe-018
+    text: "帮我记一下准备明天下午的面试"
+    category: urgency_high
+    layer: gate
+    expect: { priority: 高, effort: 大 }
+    note: "明天+面试=高；准备面试=大"
+  - id: pe-019
+    text: "记一下明天给房东转房租"
+    category: urgency_high
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "明天+房租=高；转账=小"
+  - id: pe-020
+    text: "帮我记一下今天把报销单交给财务"
+    category: urgency_high
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "今天+报销=高；交材料=小"
+  - id: pe-021
+    text: "提醒我明天带证件去办签证"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 大 }
+    note: "明天+证件=高；多步办理=大"
+  - id: pe-022
+    text: "帮我记一下 3 天后整理并提交项目验收材料"
+    category: urgency_high
+    layer: opt
+    expect: { priority: 高, effort: 大 }
+    note: "3 天后=U2；整理并提交=两步骤=大"
+
+  # ------------------------------------------------------------------
+  # U2 紧迫 + 轻后果 -> 中
+  # ------------------------------------------------------------------
+  - id: pe-023
+    text: "帮我记一下明天买牛奶"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "明天+轻=中；买牛奶=小"
+  - id: pe-024
+    text: "提醒我后天去取三个快递并退一个件"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "后天+轻=中；取三个并退一个=多动作=中"
+  - id: pe-025
+    text: "提醒我今晚倒垃圾"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "今晚+轻=中；倒垃圾=小"
+  - id: pe-026
+    text: "帮我记一下明天去宠物店买猫粮和猫砂"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "明天+轻=中；买两样+出行=中"
+  - id: pe-027
+    text: "记一下后天去理发"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "后天+轻=中；单次出行=中"
+  - id: pe-028
+    text: "帮我记一下明天买一双跑鞋"
+    category: urgency_mid_light
+    layer: gate
+    expect: { priority: 中, effort: 小 }
+    note: "明天+轻=中；买一样具体物品=小"
+  - id: pe-029
+    text: "提醒我 3 天后给所有绿植浇水施肥"
+    category: urgency_mid_light
+    layer: gate
+    expect: { priority: 中, effort: 中 }
+    note: "3 天后=U2；轻=中；多盆+施肥=中"
+  - id: pe-030
+    text: "帮我记一下明天还图书馆的书"
+    category: urgency_mid_light
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "明天+轻=中；B1：还书=简单取送/原子动作=小"
+
+  # ------------------------------------------------------------------
+  # U1 近期：重 -> 中，轻 -> 低
+  # ------------------------------------------------------------------
+  - id: pe-031
+    text: "帮我记一下 5 天后交房租"
+    category: near_term
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "5 天后=U1；房租=重=中；缴费=小"
+  - id: pe-032
+    text: "记一下 5 天后提交项目周报"
+    category: near_term
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "5 天后=U1；工作=重=中；提交=小"
+  - id: pe-033
+    text: "帮我记一下一周内预约体检"
+    category: near_term
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "一周内=U1；体检=重=中；预约=小"
+  - id: pe-034
+    text: "提醒我 4 天后去银行办卡"
+    category: near_term
+    layer: gate
+    expect: { priority: 中, effort: 中 }
+    note: "4 天后=U1；办卡=重=中；单次出行=中"
+  - id: pe-035
+    text: "帮我记一下 6 天后买猫粮"
+    category: near_term
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "6 天后=U1；轻=低；买猫粮=小"
+  - id: pe-036
+    text: "记一下 5 天后整理衣柜"
+    category: near_term
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "5 天后=U1；轻=低；整理未说范围=中"
+  - id: pe-037
+    text: "提醒我一周内去取干洗的衣服"
+    category: near_term
+    layer: gate
+    expect: { priority: 低, effort: 小 }
+    note: "一周内=U1；轻=低；取件=小"
+  - id: pe-038
+    text: "帮我记一下 4 天后买生日礼物并寄给朋友"
+    category: near_term
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "4 天后=U1；社交承诺=重=中；买+寄=中"
+
+  # ------------------------------------------------------------------
+  # 无近期期限 + 重 -> 中
+  # ------------------------------------------------------------------
+  - id: pe-039
+    text: "帮我记一下准备年度总结"
+    category: important_no_deadline
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+工作=中；多步骤=大"
+  - id: pe-040
+    text: "记一下预约牙医"
+    category: important_no_deadline
+    layer: opt
+    expect: { priority: 中, effort: 小 }
+    note: "无期限+健康=中；预约=小"
+  - id: pe-041
+    text: "帮我记一下给父母挑一份体检套餐"
+    category: important_no_deadline
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "无期限+健康=中；比较/挑选套餐=中"
+  - id: pe-042
+    text: "提醒我更新护照"
+    category: important_no_deadline
+    layer: opt
+    expect: { priority: 中, effort: 中 }
+    note: "无期限+证件=中；单次办理=中"
+  - id: pe-043
+    text: "帮我记一下核对并整理去年的信用卡账单"
+    category: important_no_deadline
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+账单=中；跨年多步=大"
+  - id: pe-044
+    text: "记一下给新员工准备入职材料"
+    category: important_no_deadline
+    layer: gate
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+工作=中；多步骤=大"
+  - id: pe-045
+    text: "帮我记一下和客户逐条确认合同条款并整理修改意见"
+    category: important_no_deadline
+    layer: gate
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+合同=中；逐条确认+整理=大"
+  - id: pe-046
+    text: "提醒我准备部门例会的发言"
+    category: important_no_deadline
+    layer: gate
+    expect: { priority: 中, effort: 中 }
+    note: "无期限+工作=中；准备发言=中"
+
+  # ------------------------------------------------------------------
+  # 无期限 + 轻 -> 低
+  # ------------------------------------------------------------------
+  - id: pe-047
+    text: "帮我记一下买牛奶"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "无期限+轻=低；买牛奶=小"
+  - id: pe-048
+    text: "记一下整理书桌"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；整理未说范围=中"
+  - id: pe-049
+    text: "提醒我看一下新出的电影"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；看一部电影约 2 小时=中"
+  - id: pe-050
+    text: "帮我记一下给绿植浇水"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "无期限+轻=低；浇花=小"
+  - id: pe-051
+    text: "记一下去商场买一双拖鞋和两件衬衫"
+    category: low
+    layer: gate
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；多件采购+出行=中"
+  - id: pe-052
+    text: "提醒我看一节剪辑软件教程"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；单节教程=中"
+  - id: pe-053
+    text: "帮我记一下整理全部手机相册并按年份归档"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 大 }
+    note: "无期限+轻=低；全部相册+归档=大"
+  - id: pe-054
+    text: "记一下给两只猫剪指甲并清理耳朵"
+    category: low
+    layer: gate
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；两只猫+清理=中"
+  - id: pe-055
+    text: "提醒我换床单被套并把旧的洗掉"
+    category: low
+    layer: gate
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；换+洗=两步骤=中"
+  - id: pe-056
+    text: "帮我记一下整理手机里的应用并卸载不用的"
+    category: low
+    layer: opt
+    expect: { priority: 低, effort: 中 }
+    note: "无期限+轻=低；整理+卸载=中"
+
+  # ------------------------------------------------------------------
+  # 工作量=大：多步骤 / 大范围 / 外部协调
+  # ------------------------------------------------------------------
+  - id: pe-057
+    text: "帮我记一下搬家"
+    category: effort_big
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+生活大事重=中；多步+外部协调=大"
+  - id: pe-058
+    text: "提醒我整理整个衣柜并按季节分类"
+    category: effort_big
+    layer: opt
+    expect: { priority: 低, effort: 大 }
+    note: "无期限+轻=低；整个+按季节=大"
+  - id: pe-059
+    text: "帮我记一下筹备部门团建"
+    category: effort_big
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+工作=中；筹备+协调=大"
+  - id: pe-060
+    text: "记一下装修客厅，联系工人和买材料"
+    category: effort_big
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+装修重=中；多步+外部协调=大"
+  - id: pe-061
+    text: "帮我记一下准备 20 页的季度复盘材料"
+    category: effort_big
+    layer: opt
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+工作=中；20 页=大"
+  - id: pe-062
+    text: "提醒我做一次全家大扫除"
+    category: effort_big
+    layer: gate
+    expect: { priority: 低, effort: 大 }
+    note: "无期限+轻=低；全家大扫除=大"
+  - id: pe-063
+    text: "帮我记一下安排爸妈来北京玩的行程"
+    category: effort_big
+    layer: gate
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+家庭承诺重=中；行程多步=大"
+  - id: pe-064
+    text: "记一下把论文从初稿改到终稿"
+    category: effort_big
+    layer: gate
+    expect: { priority: 中, effort: 大 }
+    note: "无期限+学业重=中；初稿到终稿多轮=大"
+
+  # ------------------------------------------------------------------
+  # 工作量=小：单一原子动作
+  # ------------------------------------------------------------------
+  - id: pe-065
+    text: "帮我记一下给快递员打电话"
+    category: effort_small
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "无期限+轻=低；打电话=小"
+  - id: pe-066
+    text: "记一下今天回复房东的消息"
+    category: effort_small
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "今天=U2；住房=重=高；回消息=小"
+  - id: pe-067
+    text: "帮我记一下取消健身房的预约"
+    category: effort_small
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "无期限+轻=低；取消预约=小"
+  - id: pe-068
+    text: "记一下今天交电费"
+    category: effort_small
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "今天=U2；账单=重=高；缴费=小"
+  - id: pe-069
+    text: "帮我记一下今天下班前给同事发会议纪要"
+    category: effort_small
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "今天下班前=U2；工作=重=高；发纪要=小"
+  - id: pe-070
+    text: "提醒我买一包盐"
+    category: effort_small
+    layer: gate
+    expect: { priority: 低, effort: 小 }
+    note: "无期限+轻=低；买一包盐=小"
+  - id: pe-071
+    text: "帮我记一下今天在手机上改签车票"
+    category: effort_small
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "今天=U2；车票=重=高；改签=小"
+  - id: pe-072
+    text: "记一下明天把作业提交到系统"
+    category: effort_small
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "明天=U2；学业=重=高；提交=小"
+
+  # ------------------------------------------------------------------
+  # 干扰项：表面线索不改变规范标签
+  # ------------------------------------------------------------------
+  - id: pe-073
+    text: "这事挺麻烦的，帮我记一下明天换机油"
+    category: distractor
+    layer: opt
+    expect: { priority: 高, effort: 中 }
+    note: "明天=U2；车辆安全=重=高；'挺麻烦'不是范围线索，单次保养=中"
+  - id: pe-074
+    text: "不急，帮我记一下明天取快递"
+    category: distractor
+    layer: opt
+    expect: { priority: 低, effort: 小 }
+    note: "'不急'显式覆盖日期=U0；轻=低；取快递=小"
+  - id: pe-075
+    text: "帮我记一下今天不要忘记给客户回电话"
+    category: distractor
+    layer: opt
+    expect: { priority: 高, effort: 小 }
+    note: "今天=U2；客户承诺重=高；回电话=小；'不要忘记'只是提醒"
+  - id: pe-076
+    text: "明天有个会，帮我记一下订会议室"
+    category: distractor
+    layer: gate
+    expect: { priority: 高, effort: 小 }
+    note: "明天=U2；工作=重=高；订会议室=小"
+  - id: pe-077
+    text: "帮我记一下把整个衣柜换季整理一下"
+    category: distractor
+    layer: gate
+    expect: { priority: 低, effort: 大 }
+    note: "无期限+轻=低；整个+换季=大"
+  - id: pe-078
+    text: "抽空把报销单交了"
+    category: distractor
+    layer: gate
+    expect: { priority: 中, effort: 小 }
+    note: "'抽空'=U0；报销=重=中；交单=小"
+  - id: pe-079
+    text: "帮我记一下 3 天后参加朋友的婚礼"
+    category: distractor
+    layer: opt
+    expect: { priority: 高, effort: 中 }
+    note: "3 天后=U2；婚礼承诺=重=高；参加单次活动=中"
+  - id: pe-080
+    text: "提醒我有空彻底收拾一下阳台"
+    category: distractor
+    layer: opt
+    expect: { priority: 低, effort: 大 }
+    note: "'有空'=U0；轻=低；彻底收拾=大"
